@@ -101,7 +101,7 @@ namespace BackupSoftwareManagment.Core.Backups
         /// </summary>
         /// <param name="profile">已经通过结构校验的输入档案。</param>
         /// <returns>内容相同的独立对象。</returns>
-        private static SoftwareProfile CloneProfile(SoftwareProfile profile)
+        internal static SoftwareProfile CloneProfile(SoftwareProfile profile)
         {
             return new SoftwareProfile
             {
@@ -125,7 +125,7 @@ namespace BackupSoftwareManagment.Core.Backups
         /// </summary>
         /// <param name="profile">本次扫描的独立档案副本。</param>
         /// <param name="cancellationToken">取消规范化过程的令牌。</param>
-        private void NormalizeScope(SoftwareProfile profile, CancellationToken cancellationToken)
+        internal void NormalizeScope(SoftwareProfile profile, CancellationToken cancellationToken)
         {
             NormalizeScopeEntries(profile.RootDirectory, profile.Scope.ExcludedPaths, exclusionMatcher: null, cancellationToken);
 

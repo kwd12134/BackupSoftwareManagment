@@ -126,11 +126,11 @@ namespace BackupSoftwareManagment.ViewModels
         /// <summary>获取重新加载磁盘档案的命令。</summary>
         public DelegateCommand ReloadProfilesCommand => _ReloadProfilesCommand ?? (_ReloadProfilesCommand = new DelegateCommand(ExecuteReloadProfilesCommand, CanReloadProfiles));
 
-        /// <summary>根据已加载状态判断是否允许添加档案，不执行磁盘操作。</summary>
-        /// <returns>已成功加载时为 true。</returns>
+        /// <summary>根据档案加载、文件任务及未完成恢复状态判断是否允许添加档案。</summary>
+        /// <returns>档案可用且没有文件任务或未完成恢复时为 true。</returns>
         private bool CanAddProfile()
         {
-            return CanManageProfiles && BackupWorkspace.CanChangeContext;
+            return CanManageProfiles && BackupWorkspace.CanModifyProfiles;
         }
 
         /// <summary>根据已加载状态和选择判断是否允许编辑或移除档案。</summary>
@@ -147,12 +147,12 @@ namespace BackupSoftwareManagment.ViewModels
             return BackupWorkspace.CanChangeContext;
         }
 
-        /// <summary>文件任务开始或结束时刷新主窗口档案命令。</summary>
+        /// <summary>文件任务或恢复阻断状态变化时刷新主窗口档案命令。</summary>
         /// <param name="sender">独立备份区域。</param>
         /// <param name="e">发生变化的属性。</param>
         private void OnBackupWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(BackupWorkspaceViewModel.IsBusy))
+            if (e.PropertyName == nameof(BackupWorkspaceViewModel.IsBusy) || e.PropertyName == nameof(BackupWorkspaceViewModel.CanModifyProfiles))
             {
                 RefreshProfileCommands();
             }

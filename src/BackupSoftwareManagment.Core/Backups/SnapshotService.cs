@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using BackupSoftwareManagment.Core.Models;
+using BackupSoftwareManagment.Core.Restores;
 
 namespace BackupSoftwareManagment.Core.Backups
 {
@@ -19,14 +20,17 @@ namespace BackupSoftwareManagment.Core.Backups
         private readonly BackupLibraryValidator _libraryValidator;
         private readonly SnapshotPaths _paths;
         private readonly SnapshotManifestReader _reader;
+        private readonly RestoreGate _restoreGate;
 
         /// <summary>组合范围扫描、库边界及清单检查，不读取或建立任何库目录。</summary>
         /// <param name="scanner">生成真实范围和内容版本的扫描器。</param>
         /// <param name="libraryValidator">本地库与数据目录隔离检查。</param>
-        public SnapshotService(ScopeScanner scanner, BackupLibraryValidator libraryValidator)
+        /// <param name="restoreGate">阻止未完成恢复期间启动新的文件修改任务。</param>
+        public SnapshotService(ScopeScanner scanner, BackupLibraryValidator libraryValidator, RestoreGate restoreGate)
         {
             _scanner = scanner;
             _libraryValidator = libraryValidator;
+            _restoreGate = restoreGate;
             _paths = new SnapshotPaths(libraryValidator.PathValidator);
             _reader = new SnapshotManifestReader(libraryValidator.PathValidator, _paths);
         }
@@ -61,6 +65,12 @@ namespace BackupSoftwareManagment.Core.Backups
 
             using (libraryLock)
             {
+                RestoreGateResult gate = _restoreGate.Check(library);
+                if (gate.IsBlocked)
+                {
+                    return new BackupResult { Message = gate.Message };
+                }
+
                 validation = InspectAssociatedProgram(frozen.Profile, cancellationToken, out string? executableVersion, out string? executableHash);
                 if (!validation.IsValid)
                 {
@@ -274,7 +284,7 @@ namespace BackupSoftwareManagment.Core.Backups
         /// <param name="snapshotId">需要校验的快照 ID。</param>
         /// <param name="cancellationToken">取消校验请求。</param>
         /// <param name="progress">可选的文件校验进度。</param>
-        /// <returns>校验结果；缺失、多余、损坏和链接路径明确失败，技术访问异常上抛。</returns>
+        /// <returns>校验结果；成功时包含本次实际校验使用的清单，缺失、多余、损坏和链接路径明确失败，技术访问异常上抛。</returns>
         public BackupResult Verify(string libraryDirectory, Guid profileId, Guid snapshotId, CancellationToken cancellationToken, IProgress<BackupProgress>? progress = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -303,6 +313,10 @@ namespace BackupSoftwareManagment.Core.Backups
 
             BackupResult result = VerifyPayload(payload, manifest!, cancellationToken, progress);
             result.SnapshotDirectory = snapshotDirectory;
+            if (result.Success)
+            {
+                result.VerifiedManifest = manifest;
+            }
             return result;
         }
 
@@ -498,10 +512,10 @@ namespace BackupSoftwareManagment.Core.Backups
 
         /// <summary>取得备份库跨进程独占文件锁，仅将明确的共享冲突表达为业务阻断。</summary>
         /// <param name="library">已校验的库根目录。</param>
-        /// <param name="stream">成功时由本次创建流程持有和释放的锁句柄。</param>
+        /// <param name="stream">成功时由本次文件操作持有和释放的锁句柄。</param>
         /// <param name="message">锁定失败说明。</param>
         /// <returns>取得锁时返回 true；其他技术异常继续向上传播。</returns>
-        private bool TryAcquireLibraryLock(string library, out FileStream? stream, out string message)
+        internal bool TryAcquireLibraryLock(string library, out FileStream? stream, out string message)
         {
             stream = null;
             message = string.Empty;
@@ -534,7 +548,7 @@ namespace BackupSoftwareManagment.Core.Backups
         /// <param name="version">已关联程序的文件版本；未关联时为 null。</param>
         /// <param name="hash">已关联程序的 SHA-256；未关联时为 null。</param>
         /// <returns>已退出或未关联时通过，候选进程无法检查时阻断。</returns>
-        private ValidationResult InspectAssociatedProgram(SoftwareProfile profile, CancellationToken cancellationToken, out string? version, out string? hash)
+        internal ValidationResult InspectAssociatedProgram(SoftwareProfile profile, CancellationToken cancellationToken, out string? version, out string? hash)
         {
             version = null;
             hash = null;
@@ -565,7 +579,7 @@ namespace BackupSoftwareManagment.Core.Backups
                         string? candidate = process.MainModule?.FileName;
                         if (candidate == null)
                         {
-                            return ValidationResult.Invalid("无法取得同名候选进程的完整程序路径，未开始备份。");
+                            return ValidationResult.Invalid("无法取得同名候选进程的完整程序路径，未开始文件操作。");
                         }
 
                         result = _libraryValidator.PathValidator.ResolveLocalFile(candidate, out string actual);
@@ -576,7 +590,7 @@ namespace BackupSoftwareManagment.Core.Backups
 
                         if (string.Equals(actual, executable, StringComparison.OrdinalIgnoreCase))
                         {
-                            return ValidationResult.Invalid("关联主程序仍在运行，请正常退出后重新扫描备份。");
+                            return ValidationResult.Invalid("关联主程序仍在运行，请正常退出后重试文件操作。");
                         }
                     }
                     catch (InvalidOperationException)

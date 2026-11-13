@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BackupSoftwareManagment.Core.Backups;
 using BackupSoftwareManagment.Core.Models;
+using BackupSoftwareManagment.Core.Restores;
 using BackupSoftwareManagment.Core.Services;
 using BackupSoftwareManagment.Core.Storage;
 
@@ -34,7 +35,7 @@ namespace BackupSoftwareManagment.Tests
         private bool _progressDeleteExcludedLog;
         private int _passed;
 
-        /// <summary>绑定独立备份测试目录并构造真实服务，不创建任何现场目录。</summary>
+        /// <summary>绑定独立备份测试目录并构造真实服务和恢复门禁，不创建任何现场目录。</summary>
         /// <param name="directory">当前 GUID 验证目录内的专用子目录。</param>
         internal BackupRegressionTests(string directory)
         {
@@ -44,7 +45,7 @@ namespace BackupSoftwareManagment.Tests
             _profileValidator = new ProfileValidator(_dataDirectory);
             _scanner = new ScopeScanner(_profileValidator);
             _libraryValidator = new BackupLibraryValidator(_profileValidator, _dataDirectory);
-            _snapshots = new SnapshotService(_scanner, _libraryValidator);
+            _snapshots = new SnapshotService(_scanner, _libraryValidator, new RestoreGate(_dataDirectory));
         }
 
         /// <summary>依次运行扫描与快照的真实文件回归，失败时保留现场并立即报告。</summary>
@@ -567,7 +568,7 @@ namespace BackupSoftwareManagment.Tests
             Check(frozenManifest.SequenceEqual(File.ReadAllBytes(fixture.ManifestPath)) && frozenMetadata.SequenceEqual(File.ReadAllBytes(Path.Combine(fixture.SnapshotDirectory, "metadata.json"))), "历史读取和 Verify 不改写清单、备注或人工验证状态");
             string relocatedData = Path.Combine(fixture.Profile.RootDirectory, "new-tool-data");
             ProfileValidator relocatedValidator = new ProfileValidator(relocatedData);
-            SnapshotService relocatedService = new SnapshotService(new ScopeScanner(relocatedValidator), new BackupLibraryValidator(relocatedValidator, relocatedData));
+            SnapshotService relocatedService = new SnapshotService(new ScopeScanner(relocatedValidator), new BackupLibraryValidator(relocatedValidator, relocatedData), new RestoreGate(relocatedData));
             SnapshotHistoryResult relocatedHistory = relocatedService.LoadHistory(fixture.Library, fixture.Profile.Id);
             Check(relocatedHistory.Success && relocatedHistory.Entries.Count == 1 && relocatedHistory.Entries[0].Manifest != null && relocatedService.Verify(fixture.Library, fixture.Profile.Id, fixture.Entry.SnapshotId, CancellationToken.None).Success, "当前工具数据目录位于历史源路径下也不使冻结历史失效");
         }

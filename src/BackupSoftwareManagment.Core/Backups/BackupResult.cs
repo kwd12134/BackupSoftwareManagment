@@ -9,5 +9,7 @@ namespace BackupSoftwareManagment.Core.Backups
         public string Message { get; set; } = string.Empty;
         /// <summary>获取或设置成功快照或失败暂存的实际目录。</summary>
         public string? SnapshotDirectory { get; set; }
+        /// <summary>完整性检查成功时实际用于校验 payload 的清单；其他操作不设置。</summary>
+        public SnapshotManifest? VerifiedManifest { get; set; }
     }
 }

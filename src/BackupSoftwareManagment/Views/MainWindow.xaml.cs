@@ -20,7 +20,7 @@ namespace BackupSoftwareManagment.Views
             Closing += OnWindowClosing;
         }
 
-        /// <summary>文件任务运行时保留窗口，提示用户先取消并等待任务结束，避免误以为备份已经完成。</summary>
+        /// <summary>文件任务运行时保留窗口，提示用户等待安全结束，避免中途关闭。</summary>
         /// <param name="sender">正在关闭的主窗口。</param>
         /// <param name="e">可取消关闭的事件参数。</param>
         private void OnWindowClosing(object? sender, CancelEventArgs e)
@@ -29,7 +29,7 @@ namespace BackupSoftwareManagment.Views
             if (viewModel.BackupWorkspace.IsBusy)
             {
                 e.Cancel = true;
-                MessageBox.Show(this, "文件任务仍在处理，请先取消任务并等待结束后退出。", "任务进行中", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "文件任务仍在处理，请等待任务安全结束后退出；可取消的任务可先请求取消。", "任务进行中", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
     }

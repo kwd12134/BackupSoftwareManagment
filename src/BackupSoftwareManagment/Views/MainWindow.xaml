@@ -19,7 +19,7 @@
     <Border Padding="26,20" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
       <StackPanel>
         <TextBlock Text="软件备份管理" FontSize="24" FontWeight="SemiBold" />
-        <TextBlock Margin="0,6,0,0" Text="管理本机软件档案与配置范围规则" Style="{StaticResource SecondaryTextStyle}" />
+        <TextBlock Margin="0,6,0,0" Text="管理软件档案、备份历史与恢复" Style="{StaticResource SecondaryTextStyle}" />
       </StackPanel>
     </Border>
     <Border Grid.Row="1" Margin="24,16,24,0" Padding="14,10" BorderThickness="1" CornerRadius="3">
@@ -102,7 +102,7 @@
       </Border>
 
       <TabControl Grid.Column="2">
-        <TabItem Header="备份与历史">
+        <TabItem Header="备份与恢复">
           <views:BackupWorkspaceView DataContext="{Binding BackupWorkspace}" />
         </TabItem>
         <TabItem Header="档案与范围规则">

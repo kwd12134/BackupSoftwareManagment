@@ -178,6 +178,23 @@ namespace BackupSoftwareManagment.Core.Services
             return ResolveLocalEntity(path, isDirectory: false, resolvedPath: out resolvedPath);
         }
 
+        /// <summary>解析允许缺失的本机目标及其现有祖先，不创建文件或目录。</summary>
+        /// <param name="path">经过文本校验的本机绝对路径。</param>
+        /// <param name="isDirectory">目标存在时要求的实体类型。</param>
+        /// <param name="resolvedPath">成功时为规范化的目标路径。</param>
+        /// <returns>路径及现有祖先的校验结果。</returns>
+        internal ValidationResult ResolvePotentialPath(string path, bool isDirectory, out string resolvedPath)
+        {
+            ValidationResult result = NormalizeAbsolutePath(path, out string normalized);
+            if (!result.IsValid)
+            {
+                resolvedPath = string.Empty;
+                return result;
+            }
+
+            return ResolvePath(normalized, isDirectory, mustExist: false, out resolvedPath);
+        }
+
         /// <summary>
         /// 将公开实体入口的文本校验与现有路径解析顺序连接，不另建路径规则。
         /// </summary>
