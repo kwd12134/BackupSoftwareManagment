@@ -1,0 +1,134 @@
+<Window x:Class="BackupSoftwareManagment.Views.ProfileEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="编辑软件档案"
+        Style="{StaticResource ApplicationWindowStyle}"
+        Width="960"
+        Height="820"
+        MinWidth="820"
+        MinHeight="620"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <Border Padding="24,18" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
+      <StackPanel>
+        <TextBlock Text="软件档案与范围规则" FontSize="22" FontWeight="SemiBold" />
+        <TextBlock Margin="0,6,0,0" Text="当前仅保存规则，不扫描实际文件，不执行备份或恢复。" Style="{StaticResource SecondaryTextStyle}" />
+      </StackPanel>
+    </Border>
+
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="24,18,24,24">
+        <Border Padding="18" Style="{StaticResource PanelStyle}">
+          <StackPanel>
+            <TextBlock Text="软件名称" Style="{StaticResource FormLabelStyle}" />
+            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource InputTextBoxStyle}" />
+            <TextBlock Margin="0,15,0,7" Text="软件根目录" FontWeight="SemiBold" />
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBox Text="{Binding RootDirectory, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource InputTextBoxStyle}" ToolTip="{Binding RootDirectory}" />
+              <Button Grid.Column="1" Margin="10,0,0,0" Content="选择目录…" Command="{Binding ChooseRootCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </Grid>
+            <TextBlock Margin="0,15,0,7" Text="关联程序（可选）" FontWeight="SemiBold" />
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBox Text="{Binding ExecutablePath, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource InputTextBoxStyle}" ToolTip="{Binding ExecutablePath}" />
+              <Button Grid.Column="1" Margin="10,0,0,0" Content="选择 exe…" Command="{Binding ChooseExecutableCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Grid.Column="2" Margin="7,0,0,0" Content="清除" Command="{Binding ClearExecutableCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </Grid>
+            <TextBlock Margin="0,6,0,0" Text="关联程序用于档案记录，不自动加入备份范围。" Style="{StaticResource SecondaryTextStyle}" />
+            <TextBlock Margin="0,15,0,7" Text="备注（可选）" FontWeight="SemiBold" />
+            <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource InputTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="66" VerticalScrollBarVisibility="Auto" />
+          </StackPanel>
+        </Border>
+
+        <TextBlock Margin="0,22,0,7" Text="包含范围" Style="{StaticResource SectionTitleStyle}" />
+        <TextBlock Margin="0,0,0,12" Text="下方保存相对于根目录的路径；“.”表示根目录。文件夹将用于后续递归备份，排除项优先。" Style="{StaticResource SecondaryTextStyle}" />
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="14" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+          <Border Padding="16" Style="{StaticResource PanelStyle}">
+            <StackPanel>
+              <TextBlock Text="指定文件" Style="{StaticResource FormLabelStyle}" />
+              <WrapPanel Margin="0,0,0,10">
+                <Button Content="添加文件…" Command="{Binding AddIncludedFilesCommand}" Style="{StaticResource ActionButtonStyle}" />
+                <Button Margin="7,0,0,0" Content="移除选中" Command="{Binding RemoveIncludedFileCommand}" Style="{StaticResource ActionButtonStyle}" />
+              </WrapPanel>
+              <ListBox ItemsSource="{Binding IncludedFiles}" SelectedItem="{Binding SelectedIncludedFile}" Style="{StaticResource RuleSelectionListStyle}" />
+            </StackPanel>
+          </Border>
+          <Border Grid.Column="2" Padding="16" Style="{StaticResource PanelStyle}">
+            <StackPanel>
+              <TextBlock Text="包含目录" Style="{StaticResource FormLabelStyle}" />
+              <WrapPanel Margin="0,0,0,10">
+                <Button Content="添加目录…" Command="{Binding AddIncludedDirectoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+                <Button Margin="7,0,0,0" Content="加入根目录" Command="{Binding IncludeRootCommand}" Style="{StaticResource ActionButtonStyle}" />
+                <Button Margin="7,0,0,0" Content="移除选中" Command="{Binding RemoveIncludedDirectoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+              </WrapPanel>
+              <ListBox ItemsSource="{Binding IncludedDirectories}" SelectedItem="{Binding SelectedIncludedDirectory}" Style="{StaticResource RuleSelectionListStyle}" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <TextBlock Margin="0,22,0,12" Text="排除范围" Style="{StaticResource SectionTitleStyle}" />
+        <Border Padding="16" Style="{StaticResource PanelStyle}">
+          <StackPanel>
+            <TextBlock Text="排除文件或目录" Style="{StaticResource FormLabelStyle}" />
+            <WrapPanel Margin="0,0,0,10">
+              <Button Content="添加排除文件…" Command="{Binding AddExcludedFilesCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="7,0,0,0" Content="添加排除目录…" Command="{Binding AddExcludedDirectoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="7,0,0,0" Content="移除选中" Command="{Binding RemoveExcludedPathCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </WrapPanel>
+            <ListBox ItemsSource="{Binding ExcludedPaths}" SelectedItem="{Binding SelectedExcludedPath}" Style="{StaticResource RuleSelectionListStyle}" />
+          </StackPanel>
+        </Border>
+        <Border Margin="0,14,0,0" Padding="16" Style="{StaticResource PanelStyle}">
+          <StackPanel>
+            <TextBlock Text="手动排除规则" Style="{StaticResource FormLabelStyle}" />
+            <TextBlock Margin="0,0,0,10" Text="可输入 *.log 等规则，* 表示任意长度字符，? 表示单个字符。没有预设排除规则，请按软件实际情况填写。" Style="{StaticResource SecondaryTextStyle}" />
+            <Grid Margin="0,0,0,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBox Text="{Binding NewPattern, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource InputTextBoxStyle}" />
+              <Button Grid.Column="1" Margin="10,0,0,0" Content="添加规则" Command="{Binding AddPatternCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Grid.Column="2" Margin="7,0,0,0" Content="移除选中" Command="{Binding RemoveExcludedPatternCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </Grid>
+            <ListBox ItemsSource="{Binding ExcludedPatterns}" SelectedItem="{Binding SelectedExcludedPattern}" Style="{StaticResource RuleSelectionListStyle}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Padding="24,15" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,1,0,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock Margin="0,0,18,0" VerticalAlignment="Center" Text="{Binding StatusMessage}" TextWrapping="Wrap" Foreground="{StaticResource AccentBrush}" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Content="取消" Command="{Binding CancelCommand}" Style="{StaticResource ActionButtonStyle}" MinWidth="76" />
+          <Button Margin="10,0,0,0" Content="保存档案" Command="{Binding SaveCommand}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="100" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

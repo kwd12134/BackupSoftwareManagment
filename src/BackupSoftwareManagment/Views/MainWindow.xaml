@@ -4,7 +4,7 @@
         Title="软件备份管理"
         Style="{StaticResource ApplicationWindowStyle}"
         Width="1100"
-        Height="720"
+        Height="760"
         MinWidth="900"
         MinHeight="600"
         WindowStartupLocation="CenterScreen">
@@ -15,37 +15,60 @@
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
-
-    <Border Padding="28,22" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
+    <Border Padding="26,20" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
       <StackPanel>
         <TextBlock Text="软件备份管理" FontSize="24" FontWeight="SemiBold" />
-        <TextBlock Margin="0,6,0,0" Text="集中管理本机软件的配置备份与历史记录" Style="{StaticResource SecondaryTextStyle}" />
+        <TextBlock Margin="0,6,0,0" Text="管理本机软件档案与配置范围规则" Style="{StaticResource SecondaryTextStyle}" />
       </StackPanel>
     </Border>
-
-    <Border Grid.Row="1" Margin="24,20,24,0" Padding="14,10" Background="{StaticResource AccentLightBrush}" BorderBrush="#CDDEEF" BorderThickness="1" CornerRadius="3">
-      <TextBlock Text="当前为基础框架，尚未启用备份与恢复" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" />
+    <Border Grid.Row="1" Margin="24,16,24,0" Padding="14,10" BorderThickness="1" CornerRadius="3">
+      <Border.Style>
+        <Style TargetType="Border">
+          <Setter Property="Background" Value="{StaticResource AccentLightBrush}" />
+          <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}" />
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding CanManageProfiles}" Value="False">
+              <Setter Property="Background" Value="#FFF3DC" />
+              <Setter Property="BorderBrush" Value="#E9D7AD" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding ProfileStoreMessage}" Value="">
+              <Setter Property="Visibility" Value="Collapsed" />
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Border.Style>
+      <TextBlock Text="{Binding ProfileStoreMessage}" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
     </Border>
 
-    <Grid Grid.Row="2" Margin="24,18,24,22">
+    <Grid Grid.Row="2" Margin="24,18,24,20">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="300" />
         <ColumnDefinition Width="18" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
-
       <Border Style="{StaticResource PanelStyle}">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
           </Grid.RowDefinitions>
-          <Border Padding="20,17" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
-            <TextBlock Text="软件列表" Style="{StaticResource SectionTitleStyle}" />
+          <Border Padding="17" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,12">
+                <Button DockPanel.Dock="Right" Content="重新加载" Command="{Binding ReloadProfilesCommand}" Style="{StaticResource ActionButtonStyle}" />
+                <TextBlock Text="软件列表" VerticalAlignment="Center" Style="{StaticResource SectionTitleStyle}" />
+              </DockPanel>
+              <UniformGrid Columns="3" IsEnabled="{Binding CanManageProfiles}">
+                <Button Margin="0,0,6,0" Content="新增" Command="{Binding AddProfileCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+                <Button Margin="0,0,6,0" Content="编辑" Command="{Binding EditProfileCommand}" Style="{StaticResource ActionButtonStyle}" />
+                <Button Content="移除档案" Command="{Binding DeleteProfileCommand}" Style="{StaticResource ActionButtonStyle}" ToolTip="仅移除软件档案，不删除软件目录或文件。" />
+              </UniformGrid>
+            </StackPanel>
           </Border>
           <ListBox Grid.Row="1"
-                   Margin="10"
+                   Margin="8"
                    ItemsSource="{Binding SoftwareProfiles}"
+                   SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
                    Background="Transparent"
                    BorderThickness="0"
                    HorizontalContentAlignment="Stretch"
@@ -54,12 +77,12 @@
               <DataTemplate>
                 <StackPanel Margin="8,10">
                   <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Margin="0,5,0,0" Text="{Binding RootDirectory}" Style="{StaticResource SecondaryTextStyle}" TextTrimming="CharacterEllipsis" ToolTip="{Binding RootDirectory}" />
+                  <TextBlock Margin="0,5,0,0" Text="{Binding RootDirectory}" Style="{StaticResource SecondaryTextStyle}" ToolTip="{Binding RootDirectory}" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <StackPanel Grid.Row="1" Margin="22" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+          <StackPanel Grid.Row="1" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
             <StackPanel.Style>
               <Style TargetType="StackPanel">
                 <Setter Property="Visibility" Value="Collapsed" />
@@ -71,7 +94,7 @@
               </Style>
             </StackPanel.Style>
             <TextBlock Text="尚未添加软件" FontSize="16" FontWeight="SemiBold" TextAlignment="Center" />
-            <TextBlock Margin="0,10,0,0" Text="后续可在这里管理需要备份的软件。" Style="{StaticResource SecondaryTextStyle}" TextAlignment="Center" />
+            <TextBlock Margin="0,10,0,0" Text="点击“新增”建立软件档案。" Style="{StaticResource SecondaryTextStyle}" TextAlignment="Center" />
           </StackPanel>
         </Grid>
       </Border>
@@ -81,14 +104,47 @@
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
           <Border Padding="22,17" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
-            <TextBlock Text="备份历史" Style="{StaticResource SectionTitleStyle}" />
+            <TextBlock Text="档案详情与范围规则" Style="{StaticResource SectionTitleStyle}" />
           </Border>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="{Binding HasSelectedProfile, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel Margin="22,18">
+              <TextBlock Text="{Binding SelectedProfile.Name}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Margin="0,18,0,5" Text="软件根目录" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding SelectedProfile.RootDirectory}" Style="{StaticResource SecondaryTextStyle}" />
+              <TextBlock Margin="0,15,0,5" Text="关联程序" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding SelectedProfile.ExecutablePath, TargetNullValue=未关联}" Style="{StaticResource SecondaryTextStyle}" />
+              <TextBlock Margin="0,15,0,5" Text="备注" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding SelectedProfile.Notes, TargetNullValue=未填写}" Style="{StaticResource SecondaryTextStyle}" />
+              <Border Margin="0,18,0,16" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,1,0,0" />
+              <TextBlock Text="包含文件" Style="{StaticResource FormLabelStyle}" />
+              <ItemsControl ItemsSource="{Binding SelectedProfile.Scope.IncludedFiles}" Style="{StaticResource RuleDisplayListStyle}" />
+              <TextBlock Margin="0,17,0,7" Text="包含目录（. 表示根目录）" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding SelectedProfile.Scope.IncludedDirectories}" Style="{StaticResource RuleDisplayListStyle}" />
+              <TextBlock Margin="0,17,0,7" Text="排除文件或目录" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding SelectedProfile.Scope.ExcludedPaths}" Style="{StaticResource RuleDisplayListStyle}" />
+              <TextBlock Margin="0,17,0,7" Text="排除规则" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding SelectedProfile.Scope.ExcludedPatterns}" Style="{StaticResource RuleDisplayListStyle}" />
+            </StackPanel>
+          </ScrollViewer>
           <StackPanel Grid.Row="1" Margin="32" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="380">
-            <TextBlock Text="暂无备份记录" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" />
-            <TextBlock Margin="0,12,0,0" Text="完成软件配置并启用备份后，可在此查看历史记录。" Style="{StaticResource SecondaryTextStyle}" TextAlignment="Center" />
+            <StackPanel.Style>
+              <Style TargetType="StackPanel">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding HasSelectedProfile}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </StackPanel.Style>
+            <TextBlock Text="请选择软件档案" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" />
+            <TextBlock Margin="0,12,0,0" Text="在左侧选择档案后，可查看根目录、关联程序和已保存的范围规则。" Style="{StaticResource SecondaryTextStyle}" TextAlignment="Center" />
           </StackPanel>
+          <Border Grid.Row="2" Padding="18,12" Background="{StaticResource AccentLightBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,1,0,0">
+            <TextBlock Text="当前只保存档案与规则，备份和恢复将在后续接入。" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" />
+          </Border>
         </Grid>
       </Border>
     </Grid>

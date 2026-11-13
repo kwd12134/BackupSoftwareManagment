@@ -3,7 +3,10 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using BackupSoftwareManagment.Core.Logging;
+using BackupSoftwareManagment.Core.Services;
+using BackupSoftwareManagment.Core.Storage;
 using BackupSoftwareManagment.Infrastructure;
+using BackupSoftwareManagment.Infrastructure.Dialogs;
 using BackupSoftwareManagment.Infrastructure.Logging;
 using BackupSoftwareManagment.ViewModels;
 using BackupSoftwareManagment.Views;
@@ -19,9 +22,10 @@ namespace BackupSoftwareManagment
         private ServiceProvider? _services;
         private LogHelper? _logger;
         private ApplicationPaths? _paths;
+        private FileStream? _instanceLock;
 
         /// <summary>
-        /// 初始化独立日志与依赖注入容器；初始化失败时明确提示并退出，不启动半初始化的窗口。
+        /// 取得数据目录独占锁后初始化日志、档案服务与容器；初始化失败时明确提示并退出。
         /// </summary>
         /// <param name="e">启动参数，支持使用 --data-directory 指定工具自己的绝对数据目录。</param>
         protected override void OnStartup(StartupEventArgs e)
@@ -38,6 +42,13 @@ namespace BackupSoftwareManagment
             try
             {
                 _paths = new ApplicationPaths(dataDirectory);
+                if (!TryAcquireInstanceLock(_paths.DataDirectory))
+                {
+                    MessageBox.Show("该数据目录已由另一个备份管理窗口使用，请切换到已有窗口。", "程序已运行", MessageBoxButton.OK, MessageBoxImage.Information);
+                    Shutdown(1);
+                    return;
+                }
+
                 _logger = new LogHelper(_paths.LogConfigurationFile, _paths.LogDirectory);
                 DispatcherUnhandledException += OnDispatcherUnhandledException;
                 AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
@@ -53,8 +64,28 @@ namespace BackupSoftwareManagment
             catch (Exception exception)
             {
                 _logger?.WriteLogFatal("工具初始化失败。", exception);
-                MessageBox.Show($"工具未能启动。\n{exception.Message}\n\n请检查程序目录中的 log4net.config 和数据目录访问权限。", "启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"工具未能启动。\n{exception.Message}\n\n请检查日志配置和工具数据目录访问权限。", "启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
                 Shutdown(1);
+            }
+        }
+
+        /// <summary>
+        /// 创建工具数据目录并持有独占文件句柄，防止多个进程同时修改同一套档案；仅共享冲突返回 false。
+        /// </summary>
+        /// <param name="dataDirectory">工具自身的绝对数据目录。</param>
+        /// <returns>成功持有句柄时为 true，已有进程持有该文件时为 false；其他文件系统故障向启动边界抛出。</returns>
+        private bool TryAcquireInstanceLock(string dataDirectory)
+        {
+            Directory.CreateDirectory(dataDirectory);
+
+            try
+            {
+                _instanceLock = new FileStream(Path.Combine(dataDirectory, "session.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return true;
+            }
+            catch (IOException exception) when ((exception.HResult & 0xFFFF) == 32 || (exception.HResult & 0xFFFF) == 33)
+            {
+                return false;
             }
         }
 
@@ -91,6 +122,10 @@ namespace BackupSoftwareManagment
         {
             services.AddSingleton(paths);
             services.AddSingleton(logger);
+            ProfileValidator validator = new ProfileValidator(paths.DataDirectory);
+            services.AddSingleton(validator);
+            services.AddSingleton(new ProfileCatalogStore(paths.ProfilesDirectory, validator));
+            services.AddSingleton<IUserDialogs, UserDialogs>();
             services.AddSingleton<MainWindowViewModel>();
             services.AddSingleton<MainWindow>();
         }
@@ -131,7 +166,7 @@ namespace BackupSoftwareManagment
         }
 
         /// <summary>
-        /// 取消全局异常订阅，记录退出并释放容器和日志；日志实例不由容器重复管理生命周期。
+        /// 取消全局异常订阅，记录退出并释放容器、日志和数据目录独占句柄。
         /// </summary>
         /// <param name="e">退出码等退出信息。</param>
         protected override void OnExit(ExitEventArgs e)
@@ -147,6 +182,7 @@ namespace BackupSoftwareManagment
             finally
             {
                 _logger?.Dispose();
+                _instanceLock?.Dispose();
                 base.OnExit(e);
             }
         }

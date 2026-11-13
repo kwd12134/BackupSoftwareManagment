@@ -5,16 +5,16 @@
 - 项目目录：`F:\BackupSoftwareManagment`
 - 项目名称：`BackupSoftwareManagment`
 - 程序入口：`TeamAAS-BackupManagement.exe`
-- 当前阶段：第一阶段工程骨架已搭建，包括 WPF 窗口、MVVM、启动组合、Core 基础模型和日志。
+- 当前阶段：第二阶段的软件档案管理，包括多个软件目录、手动范围及排除项、档案保存和加载。
 - 框架：WPF `net10.0-windows`，Core `net10.0`。
 - 正式发布目标：`F:\BackupSoftwareManagment\publish\win-x64`，Windows x64 自包含目录发布。
 - 仓库：[KWD/BackupSoftwareManagment](http://49.235.130.76/KWD/BackupSoftwareManagment)，本地 `origin` 使用已确认可访问的不带端口地址。
 
-第一版计划管理本机多个软件目录，由用户选择根目录、备份范围及排除项，各软件独立保存历史。备份、恢复、撤销、重要历史保护和档案持久化均未实现；程序 exe 继续使用原有方式备份。
+当前可添加、编辑和移除多个软件档案，选择包含文件/目录、排除文件/目录和通配规则。编辑使用独立草稿，保存成功才更新列表；移除档案保留原软件目录。实际文件扫描、备份、恢复、撤销与历史管理尚未接入；程序 exe 继续使用原有方式备份。
 
-当前界面显示空的软件列表、空的备份历史、实际工具版本及日志路径，唯一操作命令是“打开日志目录”。默认日志目录为 `%LOCALAPPDATA%\TeamAAS\BackupManagement\Logs`，运行、错误和用户操作分别写入 `Runtime`、`Error`、`Operation`。
+默认工具数据目录为 `%LOCALAPPDATA%\TeamAAS\BackupManagement`。档案保存至 `profiles/catalog.json`，保留 `catalog.previous.json`；读取损坏或不支持的格式时提示错误并禁用修改。日志在 `Logs` 下按 `Runtime`、`Error`、`Operation` 分类。
 
-界面层使用 `Prism.Core 8.1.97` 的属性通知和命令、`Microsoft.Extensions.DependencyInjection 10.0.13` 及 `log4net 3.5.0`；Core 不引用这些包或 WPF。当前未承诺稳定的持久化格式，也未实现多实例及单任务保护，业务功能接入前需补齐对应约束。
+界面层使用 `Prism.Core 8.1.97` 的属性通知和命令、`Microsoft.Extensions.DependencyInjection 10.0.13` 及 `log4net 3.5.0`；Core 不引用这些包或 WPF。档案格式版本为 1，同一数据目录只允许一个工具进程持有；保存还会核对加载后的文件版本，拒绝覆盖已经变化的档案。
 
 在 Windows 的 .NET 10 SDK 环境构建：
 
@@ -30,6 +30,6 @@ WPF 项目固定声明 `win-x64` 还原目标，常规构建和 WinX64 发布共
 & "F:\BackupSoftwareManagment\publish\win-x64\TeamAAS-BackupManagement.exe" --data-directory "F:\Codex-临时工作\BackupSoftwareManagment\runtime-data"
 ```
 
-2026-11-13 已完成 Debug 构建、Release 自包含发布、基础窗口启动、日志目录命令、日志独立验证及 WPF 绑定验证。详细证据和限制见维护说明第 8 节。部署需复制完整发布目录，不能只复制 exe。
+2026-11-13 第二阶段已完成 Debug / Release 构建、Windows x64 自包含发布、54 项 Core 回归、43 项 MVVM 回归及 7 项实例锁和真实模态窗口验证。发布包已使用隔离数据启动并显示档案。原生选择器完整鼠标验收和短路径别名仍有验证限制，详见第二阶段说明第 6 节。部署需复制完整发布目录，不能只复制 exe。
 
-工程职责、日志配置、命令入口及发布命令见 [第一阶段架构与维护说明](docs/第一阶段架构与维护说明.md)。后续功能与范围约定见 [第一版需求与架构方案](docs/第一版需求与架构方案.md)。
+档案操作、存储格式与维护入口见 [第二阶段档案管理说明](docs/第二阶段档案管理说明.md)。基础日志及发布方式见 [第一阶段架构与维护说明](docs/第一阶段架构与维护说明.md)；后续功能范围见 [第一版需求与架构方案](docs/第一版需求与架构方案.md)。

@@ -7,6 +7,7 @@
   <SolidColorBrush x:Key="SecondaryTextBrush" Color="#596879" />
   <SolidColorBrush x:Key="AccentBrush" Color="#2466A7" />
   <SolidColorBrush x:Key="AccentLightBrush" Color="#ECF3FA" />
+  <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
 
   <Style x:Key="ApplicationWindowStyle" TargetType="Window">
     <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
@@ -71,6 +72,82 @@
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.5" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="ActionButtonStyle" TargetType="Button" BasedOn="{StaticResource LogDirectoryButtonStyle}">
+    <Setter Property="Padding" Value="12,7" />
+    <Setter Property="MinHeight" Value="34" />
+  </Style>
+
+  <Style x:Key="PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource ActionButtonStyle}">
+    <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+    <Setter Property="Foreground" Value="White" />
+    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="FormLabelStyle" TargetType="TextBlock">
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Margin" Value="0,0,0,7" />
+  </Style>
+
+  <Style x:Key="InputTextBoxStyle" TargetType="TextBox">
+    <Setter Property="Padding" Value="9,7" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Style.Triggers>
+      <Trigger Property="IsReadOnly" Value="True">
+        <Setter Property="Background" Value="#F6F8FA" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="RuleSelectionListStyle" TargetType="ListBox">
+    <Setter Property="MinHeight" Value="90" />
+    <Setter Property="MaxHeight" Value="140" />
+    <Setter Property="Padding" Value="5" />
+    <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    <Setter Property="ItemTemplate">
+      <Setter.Value>
+        <DataTemplate>
+          <TextBlock Margin="3,4" Text="{Binding}" TextWrapping="Wrap" />
+        </DataTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="RuleDisplayListStyle" TargetType="ItemsControl">
+    <Setter Property="ItemTemplate">
+      <Setter.Value>
+        <DataTemplate>
+          <TextBlock Margin="0,3" Text="{Binding}" Style="{StaticResource SecondaryTextStyle}" />
+        </DataTemplate>
+      </Setter.Value>
+    </Setter>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ItemsControl">
+          <StackPanel>
+            <ItemsPresenter />
+            <TextBlock x:Name="EmptyText" Text="未设置" Foreground="{StaticResource SecondaryTextBrush}" Visibility="Collapsed" />
+          </StackPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="HasItems" Value="False">
+              <Setter TargetName="EmptyText" Property="Visibility" Value="Visible" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

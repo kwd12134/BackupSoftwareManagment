@@ -17,6 +17,7 @@ namespace BackupSoftwareManagment.Infrastructure
             BaseDirectory = AppContext.BaseDirectory;
             DataDirectory = Path.GetFullPath(dataDirectory);
             LogDirectory = Path.Combine(DataDirectory, "Logs");
+            ProfilesDirectory = Path.Combine(DataDirectory, "profiles");
             LogConfigurationFile = Path.Combine(BaseDirectory, "log4net.config");
         }
 
@@ -28,6 +29,9 @@ namespace BackupSoftwareManagment.Infrastructure
 
         /// <summary>获取工具诊断日志目录。</summary>
         public string LogDirectory { get; }
+
+        /// <summary>获取本工具的软件档案存储目录。</summary>
+        public string ProfilesDirectory { get; }
 
         /// <summary>获取随程序部署的日志配置文件绝对路径。</summary>
         public string LogConfigurationFile { get; }
