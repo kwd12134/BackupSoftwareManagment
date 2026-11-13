@@ -54,7 +54,7 @@ namespace BackupSoftwareManagment.Core.Backups
                 return result;
             }
 
-            NormalizeExclusions(copy, cancellationToken);
+            NormalizeScope(copy, cancellationToken);
             ScopeMatcher matcher = new ScopeMatcher(copy.Scope);
             SortedDictionary<string, ScopeEntry> entries = new SortedDictionary<string, ScopeEntry>(StringComparer.OrdinalIgnoreCase);
             progress?.Report(new BackupProgress { Message = "正在扫描范围" });
@@ -121,17 +121,13 @@ namespace BackupSoftwareManagment.Core.Backups
         }
 
         /// <summary>
-        /// 规范化排除路径及通配规则中的固定目录前缀，使已存在实体的短路径写法与实际枚举路径一致。
+        /// 在独立副本上统一包含、排除路径及通配规则固定前缀，使可解析的短路径与实际条目一致，不改变排除优先级。
         /// </summary>
         /// <param name="profile">本次扫描的独立档案副本。</param>
         /// <param name="cancellationToken">取消规范化过程的令牌。</param>
-        private void NormalizeExclusions(SoftwareProfile profile, CancellationToken cancellationToken)
+        private void NormalizeScope(SoftwareProfile profile, CancellationToken cancellationToken)
         {
-            for (int index = 0; index < profile.Scope.ExcludedPaths.Count; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                profile.Scope.ExcludedPaths[index] = NormalizeExcludedPath(profile.RootDirectory, profile.Scope.ExcludedPaths[index]);
-            }
+            NormalizeScopeEntries(profile.RootDirectory, profile.Scope.ExcludedPaths, exclusionMatcher: null, cancellationToken);
 
             for (int index = 0; index < profile.Scope.ExcludedPatterns.Count; index++)
             {
@@ -144,20 +140,50 @@ namespace BackupSoftwareManagment.Core.Backups
                     continue;
                 }
 
-                string prefix = NormalizeExcludedPath(profile.RootDirectory, pattern.Substring(0, separator));
+                string prefix = NormalizeScopePath(profile.RootDirectory, pattern.Substring(0, separator));
                 profile.Scope.ExcludedPatterns[index] = prefix + pattern.Substring(separator);
             }
+
+            ScopeMatcher matcher = new ScopeMatcher(profile.Scope);
+            NormalizeScopeEntries(profile.RootDirectory, profile.Scope.IncludedFiles, matcher, cancellationToken);
+            NormalizeScopeEntries(profile.RootDirectory, profile.Scope.IncludedDirectories, matcher, cancellationToken);
         }
 
         /// <summary>
-        /// 从根目录逐段解析排除路径，遇到不存在目标或重解析点就保留余下名称，不读取链接下的实体。
+        /// 规范化并保序去重扫描副本中的路径列表；只更新规则文本，后续遍历仍负责判断排除、缺失和阻断。
         /// </summary>
         /// <param name="rootDirectory">已规范化的软件根目录。</param>
-        /// <param name="relativePath">已经过文本校验的排除路径。</param>
-        /// <returns>能收敛的实际相对路径；无法安全解析的后缀保持原名，未排除链接仍由扫描阻断。</returns>
-        private string NormalizeExcludedPath(string rootDirectory, string relativePath)
+        /// <param name="entries">本次扫描独立持有的包含或排除路径列表。</param>
+        /// <param name="exclusionMatcher">规范化包含项时先判断排除；规范化排除规则自身时为 null。</param>
+        /// <param name="cancellationToken">取消规范化过程的令牌。</param>
+        private void NormalizeScopeEntries(string rootDirectory, List<string> entries, ScopeMatcher? exclusionMatcher, CancellationToken cancellationToken)
         {
-            if (relativePath == ".")
+            List<string> normalizedEntries = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string entry in entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string normalized = NormalizeScopePath(rootDirectory, entry, exclusionMatcher);
+                if (seen.Add(normalized))
+                {
+                    normalizedEntries.Add(normalized);
+                }
+            }
+
+            entries.Clear();
+            entries.AddRange(normalizedEntries);
+        }
+
+        /// <summary>
+        /// 从根目录逐段解析范围路径，已命中的排除项不访问；遇到排除目录、缺失目标或重解析点就保留余下名称。
+        /// </summary>
+        /// <param name="rootDirectory">已规范化的软件根目录。</param>
+        /// <param name="relativePath">已经过文本校验的包含、排除路径或通配规则固定前缀。</param>
+        /// <param name="exclusionMatcher">包含项使用已规范化的排除规则；排除规则自身不再次匹配。</param>
+        /// <returns>能收敛的实际相对路径；无法安全解析的后缀保持原名，未排除链接仍由扫描阻断。</returns>
+        private string NormalizeScopePath(string rootDirectory, string relativePath, ScopeMatcher? exclusionMatcher = null)
+        {
+            if (relativePath == "." || exclusionMatcher != null && exclusionMatcher.TryMatch(relativePath, out _, out _))
             {
                 return relativePath;
             }
@@ -166,6 +192,16 @@ namespace BackupSoftwareManagment.Core.Backups
             string[] segments = relativePath.Split('\\');
             for (int index = 0; index < segments.Length; index++)
             {
+                if (exclusionMatcher != null && exclusionMatcher.TryMatch(Path.GetRelativePath(rootDirectory, current), out _, out _))
+                {
+                    for (int remaining = index; remaining < segments.Length; remaining++)
+                    {
+                        current = Path.Combine(current, segments[remaining]);
+                    }
+
+                    return Path.GetRelativePath(rootDirectory, current);
+                }
+
                 current = Path.Combine(current, segments[index]);
                 if (!ProfileValidator.TryReadAttributes(current, out FileAttributes attributes) || (attributes & FileAttributes.ReparsePoint) != 0)
                 {

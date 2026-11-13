@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -28,6 +30,8 @@ namespace BackupSoftwareManagment.Tests
         private SoftwareProfile? _progressProfile;
         private CancellationTokenSource? _progressCancellation;
         private bool _progressInjected;
+        private string _progressExcludedLog = string.Empty;
+        private bool _progressDeleteExcludedLog;
         private int _passed;
 
         /// <summary>绑定独立备份测试目录并构造真实服务，不创建任何现场目录。</summary>
@@ -62,7 +66,265 @@ namespace BackupSoftwareManagment.Tests
             VerifyCancelledStaging();
             VerifySourceChangesDuringCopy();
             VerifyAssociatedProcessIdentity();
+            VerifyExcludedLogChanges();
+            VerifyIncludedChangesRemainBlocked();
+            VerifyCanonicalInclusionFreeze();
+            VerifyExcludedAncestorIsNotTraversed();
+            VerifyShortInclusionFreeze();
             return _passed;
+        }
+
+        /// <summary>覆盖预览后和复制期间新增、删除排除日志，实际纳入内容不变时应当成功提交。</summary>
+        private void VerifyExcludedLogChanges()
+        {
+            VerifyExcludedLogChange("excluded-added-before", false, false);
+            VerifyExcludedLogChange("excluded-deleted-before", true, false);
+            VerifyExcludedLogChange("excluded-added-during-copy", false, true);
+            VerifyExcludedLogChange("excluded-deleted-during-copy", true, true);
+        }
+
+        /// <summary>在指定时点改变一份 *.log 排除夹具，核对成功清单、payload 和源文件。</summary>
+        /// <param name="name">独立场景名称。</param>
+        /// <param name="deleteLog">删除预先存在的日志时为 true，否则新增日志。</param>
+        /// <param name="duringCopy">在首个文件真实复制完成的进度回调中改变日志时为 true。</param>
+        private void VerifyExcludedLogChange(string name, bool deleteLog, bool duringCopy)
+        {
+            SoftwareProfile profile = CreateProfile(name);
+            WriteSource(profile, "settings.cfg", "included bytes remain unchanged");
+            profile.Scope.IncludedDirectories.Add(".");
+            profile.Scope.ExcludedPatterns.Add("*.log");
+            string logPath = Path.Combine(profile.RootDirectory, "rotation.log");
+            if (deleteLog)
+            {
+                File.WriteAllText(logPath, "old excluded log", new UTF8Encoding(false));
+            }
+
+            byte[] sourceBytes = File.ReadAllBytes(Path.Combine(profile.RootDirectory, "settings.cfg"));
+            ScopeScanResult preview = Scan(profile);
+            string library = CreateLibrary(name + "-library");
+            IProgress<BackupProgress>? progress = null;
+            if (duringCopy)
+            {
+                _progressExcludedLog = logPath;
+                _progressDeleteExcludedLog = deleteLog;
+                _progressInjected = false;
+                progress = new InlineProgress(ChangeExcludedLogAfterCopy);
+            }
+            else if (deleteLog)
+            {
+                File.Delete(logPath);
+            }
+            else
+            {
+                File.WriteAllText(logPath, "new excluded log", new UTF8Encoding(false));
+            }
+
+            BackupResult result = _snapshots.Create(library, preview, new[] { profile }, "", "regression-test", CancellationToken.None, progress);
+            Check(result.Success && (!duringCopy || _progressInjected), name + "：仅排除日志集合变化仍创建成功");
+            SnapshotHistoryResult history = _snapshots.LoadHistory(library, profile.Id);
+            Check(history.Success && history.Entries.Count == 1 && history.Entries[0].FileCount == 1 && Directory.GetFiles(Path.Combine(result.SnapshotDirectory!, "payload"), "*.log", SearchOption.AllDirectories).Length == 0, name + "：排除日志不进入 payload 或成功文件清单");
+            Check(_snapshots.Verify(library, profile.Id, history.Entries[0].SnapshotId, CancellationToken.None).Success && sourceBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(profile.RootDirectory, "settings.cfg"))), name + "：快照完整校验通过且源配置字节未改");
+        }
+
+        /// <summary>在首个纳入文件真实复制完成后改变排除日志，避免用扫描前变化替代复制期间场景。</summary>
+        /// <param name="progress">真实复制进度。</param>
+        private void ChangeExcludedLogAfterCopy(BackupProgress progress)
+        {
+            if (!_progressInjected && progress.Message.StartsWith("已复制并校验：", StringComparison.Ordinal))
+            {
+                _progressInjected = true;
+                if (_progressDeleteExcludedLog)
+                {
+                    File.Delete(_progressExcludedLog);
+                }
+                else
+                {
+                    File.WriteAllText(_progressExcludedLog, "new log during copy", new UTF8Encoding(false));
+                }
+            }
+        }
+
+        /// <summary>确认忽略排除条目变化不会放过纳入文件删除、新增 exe 或未排除链接。</summary>
+        private void VerifyIncludedChangesRemainBlocked()
+        {
+            SoftwareProfile profile = CreateProfile("included-delete-regression");
+            WriteSource(profile, "keep.cfg", "keep");
+            WriteSource(profile, "removed.cfg", "delete after preview");
+            profile.Scope.IncludedDirectories.Add(".");
+            profile.Scope.ExcludedPatterns.Add("*.log");
+            string library = CreateLibrary("included-delete-regression-library");
+            ScopeScanResult preview = Scan(profile);
+            File.Delete(Path.Combine(profile.RootDirectory, "removed.cfg"));
+            BackupResult deleted = _snapshots.Create(library, preview, new[] { profile }, "", "test", CancellationToken.None);
+            Check(!deleted.Success && _snapshots.LoadHistory(library, profile.Id).Entries.Count == 0, "纳入文件在预览后删除仍拒绝创建");
+
+            preview = Scan(profile);
+            WriteSource(profile, "new.exe", "文本夹具，不运行");
+            ScopeScanResult blocked = Scan(profile);
+            BackupResult executable = _snapshots.Create(library, preview, new[] { profile }, "", "test", CancellationToken.None);
+            Check(!blocked.CanBackup && !executable.Success && _snapshots.LoadHistory(library, profile.Id).Entries.Count == 0, "预览后新增未排除 exe 的 Blocked 条目仍阻止提交");
+
+            SoftwareProfile linkedProfile = CreateProfile("included-link-regression");
+            WriteSource(linkedProfile, "keep.cfg", "keep");
+            linkedProfile.Scope.IncludedDirectories.Add(".");
+            string linkedLibrary = CreateLibrary("included-link-regression-library");
+            ScopeScanResult beforeLink = Scan(linkedProfile);
+            string target = Path.Combine(_directory, "link-regression-target");
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, "outside.cfg"), "outside source but still inside this test GUID", new UTF8Encoding(false));
+            CreateTestJunction(Path.Combine(linkedProfile.RootDirectory, "ExternalLink"), target);
+            ScopeScanResult linked = Scan(linkedProfile);
+            BackupResult link = _snapshots.Create(linkedLibrary, beforeLink, new[] { linkedProfile }, "", "test", CancellationToken.None);
+            Check(!linked.CanBackup && !link.Success && _snapshots.LoadHistory(linkedLibrary, linkedProfile.Id).Entries.Count == 0, "预览后新增未排除 junction 的 Blocked 条目仍阻止提交");
+        }
+
+        /// <summary>用大小写别名稳定覆盖包含规则回写实际路径的契约；无需系统启用 8.3 短名。</summary>
+        private void VerifyCanonicalInclusionFreeze()
+        {
+            SoftwareProfile profile = CreateProfile("canonical-inclusion-freeze");
+            WriteSource(profile, @"Canonical Folder\Mixed Name.cfg", "canonical data");
+            WriteSource(profile, @"Canonical Folder\Ignored Name.cfg", "excluded data");
+            Directory.CreateDirectory(Path.Combine(profile.RootDirectory, "Canonical Folder", "Empty Folder"));
+            profile.Scope.IncludedFiles.Add(@"canonical folder\mixed name.cfg");
+            profile.Scope.IncludedDirectories.Add("canonical folder");
+            profile.Scope.ExcludedPaths.Add(@"canonical folder\ignored name.cfg");
+            string[] originalFiles = profile.Scope.IncludedFiles.ToArray();
+            string[] originalDirectories = profile.Scope.IncludedDirectories.ToArray();
+            string[] originalExclusions = profile.Scope.ExcludedPaths.ToArray();
+            ScopeScanResult scan = Scan(profile);
+            Check(scan.CanBackup && scan.Profile.Scope.IncludedFiles.SequenceEqual(new[] { @"Canonical Folder\Mixed Name.cfg" }, StringComparer.Ordinal), "冻结显式文件规则回写与实际 Entry 相同的 canonical 大小写");
+            Check(scan.Profile.Scope.IncludedDirectories.SequenceEqual(new[] { "Canonical Folder" }, StringComparer.Ordinal) && HasEntry(scan, @"Canonical Folder\Mixed Name.cfg", ScopeEntryKind.File, ScopeEntryDisposition.Included), "冻结显式目录规则回写与实际 Entry 相同的 canonical 大小写");
+            Check(profile.Scope.IncludedFiles.SequenceEqual(originalFiles, StringComparer.Ordinal) && profile.Scope.IncludedDirectories.SequenceEqual(originalDirectories, StringComparer.Ordinal) && profile.Scope.ExcludedPaths.SequenceEqual(originalExclusions, StringComparer.Ordinal), "包含规则规范化只修改扫描副本，不修改输入档案及其集合");
+            VerifyInclusionSnapshot(profile, scan, "canonical-inclusion-freeze-library");
+        }
+
+        /// <summary>显式包含项位于已排除祖先目录下时，不为路径规范化深入其 junction 后代或读取目标文件。</summary>
+        private void VerifyExcludedAncestorIsNotTraversed()
+        {
+            SoftwareProfile profile = CreateProfile("excluded-ancestor-freeze");
+            WriteSource(profile, "keep.cfg", "only included file");
+            Directory.CreateDirectory(Path.Combine(profile.RootDirectory, "Logs"));
+            string target = Path.Combine(_directory, "excluded-ancestor-target");
+            Directory.CreateDirectory(target);
+            string targetFile = Path.Combine(target, "outside.cfg");
+            File.WriteAllText(targetFile, "excluded target must not be read", new UTF8Encoding(false));
+            CreateTestJunction(Path.Combine(profile.RootDirectory, "Logs", "ExternalLink"), target);
+            profile.Scope.IncludedFiles.AddRange(new[] { "keep.cfg", @"Logs\ExternalLink\outside.cfg" });
+            profile.Scope.ExcludedPaths.Add("Logs");
+            string[] original = profile.Scope.IncludedFiles.ToArray();
+            using FileStream targetLock = new FileStream(targetFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            ScopeScanResult scan = Scan(profile);
+            Check(scan.CanBackup && scan.FileCount == 1 && scan.Entries.Count == 2 && HasEntry(scan, "Logs", ScopeEntryKind.Directory, ScopeEntryDisposition.Excluded), "显式包含排除目录的 junction 后代不深入链接或读取独占目标");
+            Check(profile.Scope.IncludedFiles.SequenceEqual(original, StringComparer.Ordinal), "排除优先路径规范化不修改原始显式包含规则");
+            VerifyInclusionSnapshot(profile, scan, "excluded-ancestor-library");
+        }
+
+        /// <summary>卷实际提供 8.3 别名时验证单文件、目录、重叠选择与排除的冻结清单完整往返；未提供则明确跳过。</summary>
+        private void VerifyShortInclusionFreeze()
+        {
+            SoftwareProfile profile = CreateProfile("short-inclusion-freeze");
+            const string directoryName = "Configuration Long Directory";
+            string fileRelative = Path.Combine(directoryName, "Long Configuration Name.cfg");
+            string ignoredRelative = Path.Combine(directoryName, "Ignored Configuration Name.cfg");
+            WriteSource(profile, fileRelative, "included short path data");
+            WriteSource(profile, ignoredRelative, "excluded short path data");
+            WriteSource(profile, Path.Combine(directoryName, "rotation.log"), "excluded log");
+            Directory.CreateDirectory(Path.Combine(profile.RootDirectory, directoryName, "Empty Directory"));
+            string shortRoot = GetFixtureShortPath(profile.RootDirectory);
+            string shortDirectory = Path.GetRelativePath(shortRoot, GetFixtureShortPath(Path.Combine(profile.RootDirectory, directoryName)));
+            string shortFile = Path.GetRelativePath(shortRoot, GetFixtureShortPath(Path.Combine(profile.RootDirectory, fileRelative)));
+            string shortIgnored = Path.GetRelativePath(shortRoot, GetFixtureShortPath(Path.Combine(profile.RootDirectory, ignoredRelative)));
+            if (string.Equals(shortDirectory, directoryName, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(shortFile), Path.GetFileName(fileRelative), StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("SKIP: 本次 F 盘夹具没有可用的不同 8.3 目录/文件别名；短名冻结往返未验证，canonical 大小写契约已独立验证。");
+                return;
+            }
+
+            profile.Scope.IncludedFiles.Add(shortFile);
+            ScopeScanResult single = Scan(profile);
+            Check(single.CanBackup && single.FileCount == 1 && single.Profile.Scope.IncludedFiles.SequenceEqual(new[] { fileRelative }, StringComparer.Ordinal), "8.3 显式单文件冻结为实际长路径");
+            Check(profile.Scope.IncludedFiles.SequenceEqual(new[] { shortFile }, StringComparer.Ordinal), "8.3 单文件扫描不改写输入规则");
+            VerifyInclusionSnapshot(profile, single, "short-single-library");
+
+            profile.Scope.IncludedFiles.Clear();
+            profile.Scope.IncludedDirectories.Add(shortDirectory);
+            profile.Scope.ExcludedPaths.Add(shortIgnored);
+            profile.Scope.ExcludedPatterns.Add(shortDirectory + @"\*.log");
+            ScopeScanResult directory = Scan(profile);
+            Check(directory.CanBackup && directory.FileCount == 1 && directory.Profile.Scope.IncludedDirectories.SequenceEqual(new[] { directoryName }, StringComparer.Ordinal), "8.3 包含目录与短前缀排除共同匹配实际长路径");
+            Check(profile.Scope.IncludedDirectories[0] == shortDirectory && profile.Scope.ExcludedPaths[0] == shortIgnored && profile.Scope.ExcludedPatterns[0] == shortDirectory + @"\*.log", "8.3 目录及排除规范化不修改输入集合");
+            VerifyInclusionSnapshot(profile, directory, "short-directory-library");
+
+            profile.Scope.IncludedFiles.AddRange(new[] { shortFile, fileRelative });
+            profile.Scope.IncludedDirectories.Add(directoryName);
+            string[] originalFiles = profile.Scope.IncludedFiles.ToArray();
+            string[] originalDirectories = profile.Scope.IncludedDirectories.ToArray();
+            ScopeScanResult overlap = Scan(profile);
+            Check(overlap.CanBackup && overlap.FileCount == 1 && overlap.Profile.Scope.IncludedFiles.Count == 1 && overlap.Profile.Scope.IncludedDirectories.Count == 1, "8.3 与长路径重叠选择在冻结规则及实际选集中去重");
+            Check(profile.Scope.IncludedFiles.SequenceEqual(originalFiles, StringComparer.Ordinal) && profile.Scope.IncludedDirectories.SequenceEqual(originalDirectories, StringComparer.Ordinal), "8.3 重叠选择扫描保留输入短长两种写法");
+            VerifyInclusionSnapshot(profile, overlap, "short-overlap-library");
+        }
+
+        /// <summary>确认规范化包含规则可真正写入清单、读取历史并通过 payload 校验。</summary>
+        /// <param name="profile">保留原始别名写法的当前档案。</param>
+        /// <param name="preview">已经冻结实际路径的预览。</param>
+        /// <param name="libraryName">独立库名称。</param>
+        private void VerifyInclusionSnapshot(SoftwareProfile profile, ScopeScanResult preview, string libraryName)
+        {
+            string library = CreateLibrary(libraryName);
+            BackupResult result = _snapshots.Create(library, preview, new[] { profile }, "", "test", CancellationToken.None);
+            Check(result.Success, libraryName + "：别名预览可以真实创建快照");
+            SnapshotHistoryResult history = _snapshots.LoadHistory(library, profile.Id);
+            Check(history.Success && history.Entries.Count == 1 && history.Entries[0].Manifest != null, libraryName + "：冻结清单可读取为有效历史");
+            SnapshotManifest manifest = history.Entries[0].Manifest!;
+            Check(manifest.Scope.IncludedFiles.SequenceEqual(preview.Profile.Scope.IncludedFiles, StringComparer.Ordinal) && manifest.Scope.IncludedDirectories.SequenceEqual(preview.Profile.Scope.IncludedDirectories, StringComparer.Ordinal) && _snapshots.Verify(library, profile.Id, history.Entries[0].SnapshotId, CancellationToken.None).Success, libraryName + "：清单包含规则与预览实际路径一致且 Verify 完整通过");
+        }
+
+        /// <summary>仅查询当前 F 盘测试实体已有的 8.3 名称，不设置短名、不更改卷或全局映射。</summary>
+        /// <param name="path">本次 GUID 内的现有实体。</param>
+        /// <returns>系统返回的短路径，未分配时可能与长路径相同。</returns>
+        private static string GetFixtureShortPath(string path)
+        {
+            StringBuilder buffer = new StringBuilder(512);
+            uint length = GetShortPathNameW(path, buffer, (uint)buffer.Capacity);
+            if (length >= buffer.Capacity)
+            {
+                buffer.Capacity = checked((int)length + 1);
+                length = GetShortPathNameW(path, buffer, (uint)buffer.Capacity);
+            }
+            if (length == 0)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return buffer.ToString();
+        }
+
+        /// <summary>调用只读 Windows 短路径查询，不修改被查询实体。</summary>
+        /// <param name="longPath">现有实体完整路径。</param>
+        /// <param name="shortPath">输出缓冲区。</param>
+        /// <param name="bufferLength">缓冲区字符数。</param>
+        /// <returns>实际或所需字符数；零表示查询失败。</returns>
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetShortPathNameW(string longPath, StringBuilder shortPath, uint bufferLength);
+
+        /// <summary>在本轮 GUID 内创建测试 junction，不建立全局 SUBST 或更改卷设置。</summary>
+        /// <param name="junction">本次尚不存在的链接路径。</param>
+        /// <param name="target">本轮已经存在的独立目标目录。</param>
+        private static void CreateTestJunction(string junction, string target)
+        {
+            string command = "New-Item -ItemType Junction -Path '" + junction.Replace("'", "''") + "' -Target '" + target.Replace("'", "''") + "' -ErrorAction Stop | Out-Null";
+            ProcessStartInfo start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardError = true };
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-NonInteractive");
+            start.ArgumentList.Add("-EncodedCommand");
+            start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
+            using Process process = Process.Start(start)!;
+            string error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0 || (File.GetAttributes(junction) & FileAttributes.ReparsePoint) == 0)
+            {
+                throw new InvalidOperationException("测试 junction 创建失败：" + error);
+            }
         }
 
         /// <summary>验证备份库设置的真实重载、原始字节版本冲突、损坏保护及主文件缺失恢复线索。</summary>

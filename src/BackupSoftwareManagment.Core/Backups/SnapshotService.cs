@@ -374,13 +374,13 @@ namespace BackupSoftwareManagment.Core.Backups
             return true;
         }
 
-        /// <summary>比较冻结档案和扫描结果的真实集合与纳入文件内容，排除条目不读取或比较文件内容。</summary>
+        /// <summary>比较冻结档案及实际纳入集合与文件版本；排除条目的增减不影响一致性，新阻断条目仍禁止提交。</summary>
         /// <param name="expected">用户确认的冻结结果。</param>
         /// <param name="actual">重新完成的扫描。</param>
-        /// <returns>范围与文件集合完全一致且仍可备份时返回 true。</returns>
+        /// <returns>档案规则与纳入集合完全一致且实际扫描仍可备份时返回 true。</returns>
         private static bool SameScan(ScopeScanResult expected, ScopeScanResult actual)
         {
-            if (!actual.Success || !actual.CanBackup || !SameProfile(expected.Profile, actual.Profile) || expected.Entries.Count != actual.Entries.Count)
+            if (!actual.Success || !actual.CanBackup || !SameProfile(expected.Profile, actual.Profile))
             {
                 return false;
             }
@@ -388,26 +388,38 @@ namespace BackupSoftwareManagment.Core.Backups
             Dictionary<string, ScopeEntry> entries = new Dictionary<string, ScopeEntry>(StringComparer.OrdinalIgnoreCase);
             foreach (ScopeEntry entry in actual.Entries)
             {
+                if (entry.Disposition != ScopeEntryDisposition.Included)
+                {
+                    continue;
+                }
+
                 if (!entries.TryAdd(entry.RelativePath, entry))
                 {
                     return false;
                 }
             }
 
+            int expectedIncludedCount = 0;
             foreach (ScopeEntry entry in expected.Entries)
             {
-                if (!entries.TryGetValue(entry.RelativePath, out ScopeEntry? current) || current.Kind != entry.Kind || current.Disposition != entry.Disposition)
+                if (entry.Disposition != ScopeEntryDisposition.Included)
+                {
+                    continue;
+                }
+
+                expectedIncludedCount++;
+                if (!entries.TryGetValue(entry.RelativePath, out ScopeEntry? current) || current.Kind != entry.Kind)
                 {
                     return false;
                 }
 
-                if (entry.Kind == ScopeEntryKind.File && entry.Disposition == ScopeEntryDisposition.Included && (current.Length != entry.Length || current.LastWriteTimeUtc != entry.LastWriteTimeUtc || !string.Equals(current.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase)))
+                if (entry.Kind == ScopeEntryKind.File && (current.Length != entry.Length || current.LastWriteTimeUtc != entry.LastWriteTimeUtc || !string.Equals(current.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase)))
                 {
                     return false;
                 }
             }
 
-            return true;
+            return expectedIncludedCount == entries.Count;
         }
 
         /// <summary>比较档案身份及实际影响预览的全部设置，不访问文件。</summary>
