@@ -31,6 +31,29 @@ namespace BackupSoftwareManagment.Core.Services
         /// <returns>校验结果；空范围允许保存，直接包含 exe 文件不允许保存。</returns>
         public ValidationResult Validate(SoftwareProfile profile, IReadOnlyList<SoftwareProfile> existingProfiles)
         {
+            return ValidateProfile(profile, existingProfiles, resolveScopeEntries: true);
+        }
+
+        /// <summary>
+        /// 为扫描校验档案结构、根目录和关联程序，将范围实体的排除与阻断判断留给扫描器逐项展示。
+        /// </summary>
+        /// <param name="profile">扫描器持有的独立草稿，成功后规范化。</param>
+        /// <param name="existingProfiles">当前已加载的档案集合。</param>
+        /// <returns>档案基础校验结果；技术访问异常向操作边界传播。</returns>
+        internal ValidationResult ValidateForScan(SoftwareProfile profile, IReadOnlyList<SoftwareProfile> existingProfiles)
+        {
+            return ValidateProfile(profile, existingProfiles, resolveScopeEntries: false);
+        }
+
+        /// <summary>
+        /// 复用档案实体校验流程；编辑时一并检查范围实体，扫描时由逐项遍历决定排除或阻断。
+        /// </summary>
+        /// <param name="profile">成功后接收规范化值的独立草稿。</param>
+        /// <param name="existingProfiles">用于检查名称和根目录冲突的现有档案。</param>
+        /// <param name="resolveScopeEntries">编辑保存时为 true，扫描准备阶段为 false。</param>
+        /// <returns>校验结果，失败时不修改草稿。</returns>
+        private ValidationResult ValidateProfile(SoftwareProfile profile, IReadOnlyList<SoftwareProfile> existingProfiles, bool resolveScopeEntries)
+        {
             ValidationResult result = NormalizeProfile(profile, out SoftwareProfile normalized);
             if (!result.IsValid)
             {
@@ -105,28 +128,93 @@ namespace BackupSoftwareManagment.Core.Services
                 normalized.ExecutablePath = executablePath;
             }
 
-            result = ResolveScopeEntries(rootDirectory, normalized.Scope.IncludedFiles, isDirectory: false, mustExist: true, rejectExecutable: true);
-            if (!result.IsValid)
+            if (resolveScopeEntries)
             {
-                return ValidationResult.Invalid("包含文件：" + result.Message);
-            }
+                result = ResolveScopeEntries(rootDirectory, normalized.Scope.IncludedFiles, isDirectory: false, mustExist: true, rejectExecutable: true);
+                if (!result.IsValid)
+                {
+                    return ValidationResult.Invalid("包含文件：" + result.Message);
+                }
 
-            result = ResolveScopeEntries(rootDirectory, normalized.Scope.IncludedDirectories, isDirectory: true, mustExist: true, rejectExecutable: false);
-            if (!result.IsValid)
-            {
-                return ValidationResult.Invalid("包含目录：" + result.Message);
-            }
+                result = ResolveScopeEntries(rootDirectory, normalized.Scope.IncludedDirectories, isDirectory: true, mustExist: true, rejectExecutable: false);
+                if (!result.IsValid)
+                {
+                    return ValidationResult.Invalid("包含目录：" + result.Message);
+                }
 
-            result = ResolveScopeEntries(rootDirectory, normalized.Scope.ExcludedPaths, isDirectory: null, mustExist: false, rejectExecutable: false);
-            if (!result.IsValid)
-            {
-                return ValidationResult.Invalid("排除路径：" + result.Message);
+                result = ResolveScopeEntries(rootDirectory, normalized.Scope.ExcludedPaths, isDirectory: null, mustExist: false, rejectExecutable: false);
+                if (!result.IsValid)
+                {
+                    return ValidationResult.Invalid("排除路径：" + result.Message);
+                }
             }
 
             profile.Name = normalized.Name;
             profile.RootDirectory = normalized.RootDirectory;
             profile.ExecutablePath = normalized.ExecutablePath;
             profile.Scope = normalized.Scope;
+            return ValidationResult.Valid();
+        }
+
+        /// <summary>
+        /// 校验现有本机目录并返回实际绝对路径，拒绝网络目录及目标和祖先中的重解析点。
+        /// </summary>
+        /// <param name="path">待校验的本机绝对目录路径。</param>
+        /// <param name="resolvedPath">成功时为规范化实际路径，失败时为空。</param>
+        /// <returns>实体校验结果；技术访问异常向调用层传播，不创建或持续锁定目录。</returns>
+        public ValidationResult ResolveLocalDirectory(string path, out string resolvedPath)
+        {
+            return ResolveLocalEntity(path, isDirectory: true, resolvedPath: out resolvedPath);
+        }
+
+        /// <summary>
+        /// 校验现有本机文件并返回实际绝对路径，拒绝网络路径及目标和祖先中的重解析点。
+        /// </summary>
+        /// <param name="path">待校验的本机绝对文件路径。</param>
+        /// <param name="resolvedPath">成功时为规范化实际路径，失败时为空。</param>
+        /// <returns>实体校验结果；技术访问异常向调用层传播，不读取内容或持续锁定文件。</returns>
+        public ValidationResult ResolveLocalFile(string path, out string resolvedPath)
+        {
+            return ResolveLocalEntity(path, isDirectory: false, resolvedPath: out resolvedPath);
+        }
+
+        /// <summary>
+        /// 将公开实体入口的文本校验与现有路径解析顺序连接，不另建路径规则。
+        /// </summary>
+        /// <param name="path">待校验的绝对路径。</param>
+        /// <param name="isDirectory">期望目录时为 true，期望文件时为 false。</param>
+        /// <param name="resolvedPath">成功时的实际路径。</param>
+        /// <returns>文本或实体校验结果。</returns>
+        private static ValidationResult ResolveLocalEntity(string path, bool isDirectory, out string resolvedPath)
+        {
+            ValidationResult result = NormalizeAbsolutePath(path, out resolvedPath);
+            if (!result.IsValid)
+            {
+                return result;
+            }
+
+            return ResolvePath(resolvedPath, isDirectory: isDirectory, mustExist: true, resolvedPath: out resolvedPath);
+        }
+
+        /// <summary>
+        /// 校验历史冻结档案的结构及关联程序路径归属，返回独立规范化副本，不依赖当前工具数据目录、其他档案或来源在线状态。
+        /// </summary>
+        /// <param name="profile">从快照清单构造的冻结档案，不会被修改。</param>
+        /// <param name="normalized">成功时供范围匹配使用的独立规范化副本，失败时不得使用。</param>
+        /// <returns>纯文本结构校验结果，不访问任何文件系统实体。</returns>
+        internal ValidationResult ValidateStoredProfile(SoftwareProfile profile, out SoftwareProfile normalized)
+        {
+            ValidationResult result = NormalizeProfile(profile, out normalized);
+            if (!result.IsValid)
+            {
+                return result;
+            }
+
+            if (normalized.ExecutablePath != null && !IsWithin(normalized.ExecutablePath, normalized.RootDirectory))
+            {
+                return ValidationResult.Invalid("关联程序路径必须位于软件根目录内。");
+            }
+
             return ValidationResult.Valid();
         }
 
@@ -574,7 +662,7 @@ namespace BackupSoftwareManagment.Core.Services
         /// <param name="path">需要查询的路径。</param>
         /// <param name="attributes">存在时的文件系统属性。</param>
         /// <returns>实体存在时返回 true，文件或目录不存在时返回 false。</returns>
-        private static bool TryReadAttributes(string path, out FileAttributes attributes)
+        internal static bool TryReadAttributes(string path, out FileAttributes attributes)
         {
             try
             {

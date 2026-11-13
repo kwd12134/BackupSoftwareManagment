@@ -8,7 +8,7 @@
     <RootNamespace>BackupSoftwareManagment</RootNamespace>
     <AssemblyName>TeamAAS-BackupManagement</AssemblyName>
     <Product>TeamAAS 备份管理</Product>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>

@@ -4,18 +4,23 @@ using System.IO;
 namespace BackupSoftwareManagment.Tests
 {
     /// <summary>
-    /// 运行无第三方测试框架的 Core 回归，只在指定测试根目录下新建本次独立目录。
+    /// 运行无第三方测试框架的档案与备份 Core 回归，只在指定测试根目录下新建本次独立目录。
     /// </summary>
     internal static class Program
     {
         /// <summary>
-        /// 解析测试根目录并运行真实文件回归；不删除既有目录，不访问生产配置或修改系统映射。
+        /// 解析测试根目录并运行档案、设置、范围扫描及快照真实文件回归；不删除既有目录，不访问生产配置或修改系统映射。
         /// </summary>
-        /// <param name="args">可选参数 --test-root 及一个绝对目录。</param>
+        /// <param name="args">可选参数 --test-root 及一个绝对目录；--hold-process 仅用于本套测试启动的隐藏关联程序夹具。</param>
         /// <returns>全部通过返回 0；参数或运行环境不符返回 2；回归失败返回 1。</returns>
         private static int Main(string[] args)
         {
-            string testRoot = @"F:\Codex-临时工作\BackupSoftwareManagment-Stage2-20261113\tests";
+            if (args.Length == 1 && args[0] == "--hold-process")
+            {
+                return HoldTestProcess();
+            }
+
+            string testRoot = @"F:\Codex-临时工作\BackupSoftwareManagment-Stage3-20261113\tests";
             if (args.Length != 0)
             {
                 if (args.Length != 2 || args[0] != "--test-root" || !Path.IsPathFullyQualified(args[1]))
@@ -40,6 +45,8 @@ namespace BackupSoftwareManagment.Tests
                 Console.WriteLine($"本次验证目录：{runDirectory}");
                 CoreRegressionTests tests = new CoreRegressionTests(runDirectory);
                 int passed = tests.Run();
+                BackupRegressionTests backupTests = new BackupRegressionTests(Path.Combine(runDirectory, "backups"));
+                passed += backupTests.Run();
                 Console.WriteLine($"全部通过，共 {passed} 项。验证文件保留在本次目录，未自动清理。");
                 return 0;
             }
@@ -48,6 +55,16 @@ namespace BackupSoftwareManagment.Tests
                 Console.Error.WriteLine(exception);
                 return 1;
             }
+        }
+
+        /// <summary>向本套测试父进程报告已启动，等待标准输入通知后正常退出，不访问软件数据或启动其他进程。</summary>
+        /// <returns>收到退出通知后返回零。</returns>
+        private static int HoldTestProcess()
+        {
+            Console.WriteLine("TEST-WORKER-READY");
+            Console.Out.Flush();
+            Console.ReadLine();
+            return 0;
         }
     }
 }

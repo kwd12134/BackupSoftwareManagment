@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using BackupSoftwareManagment.Core.Logging;
 using BackupSoftwareManagment.Core.Models;
@@ -39,18 +40,24 @@ namespace BackupSoftwareManagment.ViewModels
         /// <param name="paths">工具自身路径。</param>
         /// <param name="profileStore">只负责本工具档案的存储服务。</param>
         /// <param name="dialogs">选择、编辑和确认操作的界面对话框。</param>
-        public MainWindowViewModel(IApplicationLogger logger, ApplicationPaths paths, ProfileCatalogStore profileStore, IUserDialogs dialogs)
+        /// <param name="backupWorkspace">独立的扫描、备份和历史操作区域。</param>
+        public MainWindowViewModel(IApplicationLogger logger, ApplicationPaths paths, ProfileCatalogStore profileStore, IUserDialogs dialogs, BackupWorkspaceViewModel backupWorkspace)
         {
             _logger = logger;
             _paths = paths;
             _profileStore = profileStore;
             _dialogs = dialogs;
+            BackupWorkspace = backupWorkspace;
+            BackupWorkspace.PropertyChanged += OnBackupWorkspaceChanged;
             ToolVersion = typeof(MainWindowViewModel).Assembly.GetName().Version!.ToString();
             ExecuteReloadProfilesCommand();
         }
 
         /// <summary>获取已经成功读取或保存的软件档案。</summary>
         public ObservableCollection<SoftwareProfile> SoftwareProfiles { get; } = new ObservableCollection<SoftwareProfile>();
+
+        /// <summary>获取独立文件任务区域，任务进行时锁定档案变更。</summary>
+        public BackupWorkspaceViewModel BackupWorkspace { get; }
 
         /// <summary>获取或设置当前查看的档案，选择变化时刷新修改命令状态。</summary>
         public SoftwareProfile? SelectedProfile
@@ -61,6 +68,7 @@ namespace BackupSoftwareManagment.ViewModels
                 if (SetProperty(ref _selectedProfile, value))
                 {
                     RaisePropertyChanged(nameof(HasSelectedProfile));
+                    BackupWorkspace.SetContext(value, new List<SoftwareProfile>(SoftwareProfiles));
                     RefreshProfileCommands();
                 }
             }
@@ -97,6 +105,7 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 if (SetProperty(ref _canManageProfiles, value))
                 {
+                    BackupWorkspace.SetCatalogAvailability(value);
                     RefreshProfileCommands();
                 }
             }
@@ -115,20 +124,38 @@ namespace BackupSoftwareManagment.ViewModels
         public DelegateCommand DeleteProfileCommand => _DeleteProfileCommand ?? (_DeleteProfileCommand = new DelegateCommand(ExecuteDeleteProfileCommand, CanEditProfile));
 
         /// <summary>获取重新加载磁盘档案的命令。</summary>
-        public DelegateCommand ReloadProfilesCommand => _ReloadProfilesCommand ?? (_ReloadProfilesCommand = new DelegateCommand(ExecuteReloadProfilesCommand));
+        public DelegateCommand ReloadProfilesCommand => _ReloadProfilesCommand ?? (_ReloadProfilesCommand = new DelegateCommand(ExecuteReloadProfilesCommand, CanReloadProfiles));
 
         /// <summary>根据已加载状态判断是否允许添加档案，不执行磁盘操作。</summary>
         /// <returns>已成功加载时为 true。</returns>
         private bool CanAddProfile()
         {
-            return CanManageProfiles;
+            return CanManageProfiles && BackupWorkspace.CanChangeContext;
         }
 
         /// <summary>根据已加载状态和选择判断是否允许编辑或移除档案。</summary>
         /// <returns>允许修改且有选择时为 true。</returns>
         private bool CanEditProfile()
         {
-            return CanManageProfiles && HasSelectedProfile;
+            return CanAddProfile() && HasSelectedProfile;
+        }
+
+        /// <summary>文件任务进行时禁止替换已冻结的档案上下文。</summary>
+        /// <returns>当前没有文件任务时为 true。</returns>
+        private bool CanReloadProfiles()
+        {
+            return BackupWorkspace.CanChangeContext;
+        }
+
+        /// <summary>文件任务开始或结束时刷新主窗口档案命令。</summary>
+        /// <param name="sender">独立备份区域。</param>
+        /// <param name="e">发生变化的属性。</param>
+        private void OnBackupWorkspaceChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(BackupWorkspaceViewModel.IsBusy))
+            {
+                RefreshProfileCommands();
+            }
         }
 
         /// <summary>仅刷新已经创建的命令，避免为了刷新而提前创建所有命令。</summary>
@@ -137,6 +164,7 @@ namespace BackupSoftwareManagment.ViewModels
             _AddProfileCommand?.RaiseCanExecuteChanged();
             _EditProfileCommand?.RaiseCanExecuteChanged();
             _DeleteProfileCommand?.RaiseCanExecuteChanged();
+            _ReloadProfilesCommand?.RaiseCanExecuteChanged();
         }
 
         /// <summary>创建独立新草稿并打开编辑器，取消不会产生持久化档案。</summary>

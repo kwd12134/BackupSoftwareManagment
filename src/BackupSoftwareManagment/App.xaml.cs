@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using BackupSoftwareManagment.Core.Logging;
+using BackupSoftwareManagment.Core.Backups;
 using BackupSoftwareManagment.Core.Services;
 using BackupSoftwareManagment.Core.Storage;
 using BackupSoftwareManagment.Infrastructure;
@@ -125,7 +126,12 @@ namespace BackupSoftwareManagment
             ProfileValidator validator = new ProfileValidator(paths.DataDirectory);
             services.AddSingleton(validator);
             services.AddSingleton(new ProfileCatalogStore(paths.ProfilesDirectory, validator));
+            services.AddSingleton(new BackupSettingsStore(paths.DataDirectory));
+            services.AddSingleton(new BackupLibraryValidator(validator, paths.DataDirectory));
+            services.AddSingleton<ScopeScanner>();
+            services.AddSingleton<SnapshotService>();
             services.AddSingleton<IUserDialogs, UserDialogs>();
+            services.AddSingleton<BackupWorkspaceViewModel>();
             services.AddSingleton<MainWindowViewModel>();
             services.AddSingleton<MainWindow>();
         }
