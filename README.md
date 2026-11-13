@@ -19,8 +19,10 @@
 在 Windows 的 .NET 10 SDK 环境构建：
 
 ```powershell
-dotnet build "F:\BackupSoftwareManagment\BackupSoftwareManagment.sln" --configuration Release --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\artifacts"
+dotnet build "F:\BackupSoftwareManagment\BackupSoftwareManagment.sln" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\artifacts"
 ```
+
+WPF 项目固定声明 `win-x64` 还原目标，常规构建和 WinX64 发布共用稳定的依赖锁文件。调整依赖或目标平台时，先正常还原并审核锁文件，再执行上述锁定验证。
 
 使用发布目录启动；测试时可将工具自身数据重定向到专用临时目录：
 

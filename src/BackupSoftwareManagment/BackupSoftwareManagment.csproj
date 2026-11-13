@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- 常规构建与 WinX64 发布使用相同的还原目标，避免依赖锁文件随命令切换。 -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <UseWPF>true</UseWPF>
     <RootNamespace>BackupSoftwareManagment</RootNamespace>
     <AssemblyName>TeamAAS-BackupManagement</AssemblyName>
