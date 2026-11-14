@@ -4,7 +4,24 @@
              xmlns:infrastructure="clr-namespace:BackupSoftwareManagment.Infrastructure">
   <UserControl.Resources>
     <infrastructure:BackupEntryLabelConverter x:Key="EntryLabel" />
+    <infrastructure:ChinaTimeConverter x:Key="ChinaTime" />
   </UserControl.Resources>
+  <DockPanel>
+    <Border DockPanel.Dock="Bottom" Margin="16,0,16,12" Padding="10" Background="{StaticResource AccentLightBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="3">
+      <Border.Style>
+        <Style TargetType="Border">
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding RestoreOutcome}" Value="">
+              <Setter Property="Visibility" Value="Collapsed" />
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Border.Style>
+      <StackPanel>
+        <TextBlock Text="最近一次恢复操作" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" />
+        <TextBlock Text="{Binding RestoreOutcome}" TextWrapping="Wrap" MaxHeight="96" TextTrimming="CharacterEllipsis" ToolTip="{Binding RestoreOutcome}" />
+      </StackPanel>
+    </Border>
   <ScrollViewer x:Name="WorkspaceScrollViewer" Padding="16" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <Grid MinHeight="720" Height="{Binding ViewportHeight, ElementName=WorkspaceScrollViewer}">
       <Grid.RowDefinitions>
@@ -85,7 +102,7 @@
                 <DataGridTemplateColumn Header="恢复" Width="55">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                      <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                      <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding DisplayIsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
@@ -99,7 +116,7 @@
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="选择说明" Width="200" Binding="{Binding SelectionLabel}" />
                 <DataGridTextColumn Header="字节" Width="100" Binding="{Binding Length}" />
-                <DataGridTextColumn Header="修改时间（UTC）" Width="165" Binding="{Binding LastWriteTimeUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
+                <DataGridTextColumn Header="修改时间（UTC+8）" Width="165" Binding="{Binding LastWriteTimeUtc, Converter={StaticResource ChinaTime}, StringFormat=yyyy-MM-dd HH:mm:ss}" />
                 <DataGridTextColumn Header="SHA-256" Width="2*" MinWidth="220" Binding="{Binding Sha256}" />
               </DataGrid.Columns>
             </DataGrid>
@@ -140,7 +157,7 @@
                 </Style>
               </DataGrid.CellStyle>
               <DataGrid.Columns>
-                <DataGridTextColumn Header="创建时间（UTC）" Width="160" Binding="{Binding CreatedUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
+                <DataGridTextColumn Header="创建时间（UTC+8）" Width="160" Binding="{Binding CreatedUtc, Converter={StaticResource ChinaTime}, StringFormat=yyyy-MM-dd HH:mm:ss}" />
                 <DataGridTextColumn Header="文件数" Width="60" Binding="{Binding FileCount}" />
                 <DataGridTextColumn Header="字节" Width="90" Binding="{Binding TotalBytes}" />
                 <DataGridTextColumn Header="状态" Width="*" Binding="{Binding Status}" />
@@ -186,4 +203,5 @@
       </Border>
     </Grid>
   </ScrollViewer>
+  </DockPanel>
 </UserControl>

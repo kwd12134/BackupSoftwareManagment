@@ -11,6 +11,7 @@ using BackupSoftwareManagment.Core.Logging;
 using BackupSoftwareManagment.Core.Models;
 using BackupSoftwareManagment.Core.Restores;
 using BackupSoftwareManagment.Core.Storage;
+using BackupSoftwareManagment.Infrastructure;
 using BackupSoftwareManagment.Infrastructure.Dialogs;
 using Prism.Commands;
 using Prism.Mvvm;
@@ -36,6 +37,7 @@ namespace BackupSoftwareManagment.ViewModels
         private string _libraryDirectory = string.Empty;
         private string _settingsRevision = string.Empty;
         private string _message = "请选择软件档案和备份库，再预览实际范围。";
+        private string _restoreOutcome = string.Empty;
         private string _notes = string.Empty;
         private bool _settingsAvailable;
         private bool _catalogAvailable;
@@ -89,6 +91,8 @@ namespace BackupSoftwareManagment.ViewModels
         public string LibraryDirectory { get => _libraryDirectory; private set => SetProperty(ref _libraryDirectory, value); }
         /// <summary>获取最近结果、失败原因或当前进度。</summary>
         public string Message { get => _message; private set => SetProperty(ref _message, value); }
+        /// <summary>获取本次运行中最近一次恢复、撤销或中断处理的结果及其对象。</summary>
+        public string RestoreOutcome { get => _restoreOutcome; private set => SetProperty(ref _restoreOutcome, value); }
         /// <summary>获取或设置新备份备注。</summary>
         public string Notes { get => _notes; set => SetProperty(ref _notes, value); }
         /// <summary>获取任务是否运行；主窗口据此禁用档案变更和选择。</summary>
@@ -181,7 +185,7 @@ namespace BackupSoftwareManagment.ViewModels
                 {
                     return $"已选中损坏的备份记录（不可恢复）  |  备份 ID：{id}";
                 }
-                return $"备份时间：{selected.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}（本地） / {selected.CreatedUtc:yyyy-MM-dd HH:mm:ss}（UTC）  |  备份 ID：{id}";
+                return $"备份时间：{ChinaTimeConverter.ToChinaTime(selected.CreatedUtc):yyyy-MM-dd HH:mm:ss}（中国时间 UTC+8） / {selected.CreatedUtc:yyyy-MM-dd HH:mm:ss}（UTC）  |  备份 ID：{id}";
             }
         }
         /// <summary>获取选中备份的备注、文件数和检查状态，未选择时提示默认行为。</summary>
@@ -690,13 +694,15 @@ namespace BackupSoftwareManagment.ViewModels
                 }
             }
             string selectionDescription = DescribeRestoreSelection(plan.Selection!);
-            string question = $"软件：{profile.Name}\n目标：{plan.RootDirectory}\n备份时间（UTC）：{history.CreatedUtc:yyyy-MM-dd HH:mm:ss}\n备份 ID：{history.SnapshotId:N}\n备注：{history.Notes}\n\n{selectionDescription}\n\n覆盖 {replace} 个文件，补回 {add} 个文件，创建 {createDirectories} 个缺失目录。备份后新增的文件和目录会保留。请先退出被管理软件，并核对生产记录已排除。\n\n确认创建恢复前快照并开始恢复？";
+            string question = $"软件：{profile.Name}\n目标：{plan.RootDirectory}\n备份时间（中国时间 UTC+8）：{ChinaTimeConverter.ToChinaTime(history.CreatedUtc):yyyy-MM-dd HH:mm:ss}\n备份 ID：{history.SnapshotId:N}\n备注：{history.Notes}\n\n{selectionDescription}\n\n覆盖 {replace} 个文件，补回 {add} 个文件，创建 {createDirectories} 个缺失目录。备份后新增的文件和目录会保留。请先退出被管理软件，并核对生产记录已排除。\n\n确认创建恢复前快照并开始恢复？";
             if (!_dialogs.Confirm(question, "确认恢复历史备份"))
             {
                 return;
             }
+            string outcomeContext = $"软件：{profile.Name}；目标：{plan.RootDirectory}；备份 ID：{history.SnapshotId:N}";
             try
             {
+                RestoreOutcome = $"正在执行恢复……\n{outcomeContext}";
                 BeginTask("正在检查恢复条件并创建恢复前快照……");
                 CancellationToken token = _cancellation!.Token;
                 IProgress<BackupProgress> progress = new Progress<BackupProgress>(OnProgress);
@@ -705,10 +711,12 @@ namespace BackupSoftwareManagment.ViewModels
                 Message = result.Message;
                 if (result.Success)
                 {
+                    RestoreOutcome = $"{result.Message}\n已覆盖 {replace} 个文件，补回 {add} 个文件，创建 {createDirectories} 个目录。可尝试撤销最近恢复，执行时会检查文件状态。\n{outcomeContext}";
                     _logger.WriteLogModify($"恢复完成：{profile.Name}；快照：{history.SnapshotId}；操作目录：{result.OperationDirectory}");
                 }
                 else
                 {
+                    RestoreOutcome = $"{result.Message}\n{outcomeContext}";
                     _logger.WriteLogWarn($"恢复未完成：{result.Message}；操作目录：{result.OperationDirectory}");
                 }
             }
@@ -717,6 +725,7 @@ namespace BackupSoftwareManagment.ViewModels
                 ClearRestorePlan();
                 _logger.WriteLogError($"恢复处理异常：{profile.RootDirectory}", exception);
                 Message = "恢复处理异常，请检查待处理状态和日志：" + exception.Message;
+                RestoreOutcome = $"{Message}\n{outcomeContext}";
             }
             finally
             {
@@ -732,18 +741,22 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 return;
             }
+            string outcomeContext = PendingRestoreMessage;
             try
             {
+                RestoreOutcome = $"处理未完成恢复：正在执行……\n{outcomeContext}";
                 BeginTask("正在检查并还原未完成操作……", false);
                 IProgress<BackupProgress> progress = new Progress<BackupProgress>(OnProgress);
                 RestoreResult result = await Task.Run(() => _restoreService.RollbackPending(_profiles, progress, LibraryDirectory.Length > 0 ? LibraryDirectory : null));
                 Message = result.Message;
+                RestoreOutcome = $"处理未完成恢复：{result.Message}\n处理前状态：{outcomeContext}";
                 _logger.WriteLogInfo($"处理未完成恢复：{result.Message}；操作目录：{result.OperationDirectory}");
             }
             catch (Exception exception)
             {
                 _logger.WriteLogError("处理未完成恢复失败。", exception);
                 Message = "未完成恢复仍需处理：" + exception.Message;
+                RestoreOutcome = $"{Message}\n处理前状态：{outcomeContext}";
             }
             finally
             {
@@ -760,20 +773,24 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 return;
             }
+            string outcomeContext = $"软件：{profile.Name}；目标：{profile.RootDirectory}；备份库：{LibraryDirectory}";
             try
             {
+                RestoreOutcome = $"正在撤销最近恢复……\n{outcomeContext}";
                 BeginTask("正在检查并撤销最近一次恢复……");
                 CancellationToken token = _cancellation!.Token;
                 IProgress<BackupProgress> progress = new Progress<BackupProgress>(OnProgress);
                 RestoreResult result = await Task.Run(() => _restoreService.UndoLast(LibraryDirectory, profile, _profiles, token, progress));
                 ClearRestorePlan();
                 Message = result.Message;
+                RestoreOutcome = $"{result.Message}\n{outcomeContext}";
                 _logger.WriteLogInfo($"撤销恢复：{profile.Name}；{result.Message}；操作目录：{result.OperationDirectory}");
             }
             catch (Exception exception)
             {
                 _logger.WriteLogError($"撤销恢复失败：{profile.RootDirectory}", exception);
                 Message = "撤销未完成，请检查待处理状态和日志：" + exception.Message;
+                RestoreOutcome = $"{Message}\n{outcomeContext}";
             }
             finally
             {

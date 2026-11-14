@@ -46,6 +46,12 @@ namespace BackupSoftwareManagment.ViewModels
         public string DisplayPath => RelativePath == "." ? "软件根目录（整个备份范围）" : RelativePath;
         /// <summary>获取勾选的来源，避免把父目录包含误认为单独选择。</summary>
         public string SelectionLabel => _isCoveredByDirectory ? "已包含于所选目录，可单独取消" : _isPartiallySelected ? "部分选中" : IsDirectory ? "勾选目录内历史有效范围" : "可单独勾选";
+        /// <summary>获取或设置界面三态；部分选中的目录点击后选中整个目录，实际范围仍由显式勾选计算。</summary>
+        public bool? DisplayIsChecked
+        {
+            get => IsChecked ? true : _isPartiallySelected ? null : false;
+            set => IsChecked = _isPartiallySelected || value == true;
+        }
         /// <summary>获取或设置界面勾选状态；取消已被父目录覆盖的条目时请求工作区拆分选区。</summary>
         public bool IsChecked
         {
@@ -62,6 +68,7 @@ namespace BackupSoftwareManagment.ViewModels
                 }
                 if (SetProperty(ref _isExplicitlySelected, value))
                 {
+                    RaisePropertyChanged(nameof(DisplayIsChecked));
                     SelectionChanged?.Invoke(this, EventArgs.Empty);
                 }
             }
@@ -80,6 +87,7 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 _isCoveredByDirectory = covered;
                 RaisePropertyChanged(nameof(IsChecked));
+                RaisePropertyChanged(nameof(DisplayIsChecked));
                 RaisePropertyChanged(nameof(SelectionLabel));
             }
         }
@@ -91,6 +99,7 @@ namespace BackupSoftwareManagment.ViewModels
             if (_isPartiallySelected != partiallySelected)
             {
                 _isPartiallySelected = partiallySelected;
+                RaisePropertyChanged(nameof(DisplayIsChecked));
                 RaisePropertyChanged(nameof(SelectionLabel));
             }
         }
@@ -102,6 +111,7 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 _isExplicitlySelected = false;
                 RaisePropertyChanged(nameof(IsChecked));
+                RaisePropertyChanged(nameof(DisplayIsChecked));
             }
         }
     }

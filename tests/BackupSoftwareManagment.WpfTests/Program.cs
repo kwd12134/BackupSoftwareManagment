@@ -312,17 +312,24 @@ namespace BackupSoftwareManagment.WpfTests
             _workspace.RestoreCommand.Execute();
             Check(File.ReadAllText(target, Encoding.UTF8) == "修改后的配置" && _workspace.RestoreCommand.CanExecute(), "取消确认不修改文件且保留恢复预览");
             Check(_dialogs.LastConfirmation.Contains(first.SnapshotId.ToString("N"), StringComparison.Ordinal), "恢复确认框包含当前选中备份的唯一 ID");
+            Check(_dialogs.LastConfirmation.Contains("备份时间（中国时间 UTC+8）：" + first.CreatedUtc.AddHours(8).ToString("yyyy-MM-dd HH:mm:ss"), StringComparison.Ordinal), "恢复确认显示中国时间");
+            ChinaTimeConverter converter = new ChinaTimeConverter();
+            DateTime originalUtc = first.CreatedUtc;
+            Check((DateTime)converter.Convert(originalUtc, typeof(DateTime), null!, System.Globalization.CultureInfo.InvariantCulture) == originalUtc.AddHours(8) && first.CreatedUtc == originalUtc && first.CreatedUtc.Kind == originalUtc.Kind, "历史时间转换为 UTC+8 且不修改 UTC 源值");
+            Check(ChinaTimeConverter.ToChinaTime(new DateTime(2026, 1, 1, 20, 30, 0, DateTimeKind.Utc)) == new DateTime(2026, 1, 2, 4, 30, 0), "中国时间固定加八小时并正确跨日");
             Check(_dialogs.LastConfirmation.Contains("文件：settings.cfg", StringComparison.Ordinal) && _dialogs.LastConfirmation.Contains("整目录 0 个", StringComparison.Ordinal), "确认框显示冻结的单文件范围");
             _dialogs.Confirmations.Enqueue(true);
             _workspace.RestoreCommand.Execute();
             CheckBusyBoundary();
             WaitForIdle(_workspace);
             Check(new FileInfo(target).Length == 32 * 1024 * 1024 && !_workspace.RestoreCommand.CanExecute(), "确认后恢复历史字节并清除过期预览");
+            Check(_workspace.RestoreOutcome.Contains("恢复完成", StringComparison.Ordinal) && _workspace.RestoreOutcome.Contains("覆盖 1 个", StringComparison.Ordinal) && _workspace.RestoreOutcome.Contains("可尝试撤销", StringComparison.Ordinal), "固定结果显示成功、覆盖数量和撤销提示");
             Check(!_restoreService.GetPending().HasPending && _workspace.UndoRestoreCommand.CanExecute(), "成功后没有待处理事务且允许请求撤销");
             _dialogs.Confirmations.Enqueue(true);
             _workspace.UndoRestoreCommand.Execute();
             WaitForIdle(_workspace);
             Check(File.ReadAllText(target, Encoding.UTF8) == "修改后的配置", "撤销恢复找回操作前的配置");
+            Check(_workspace.RestoreOutcome.Contains("已撤销", StringComparison.Ordinal), "撤销后固定结果更新为实际撤销结果");
         }
 
         /// <summary>通过真实界面命令验证全选目录后保留新增内容，包含被其他程序独占的文件。</summary>
@@ -384,11 +391,15 @@ namespace BackupSoftwareManagment.WpfTests
             Check(!skip.IsChecked && keep.IsChecked && sibling.IsChecked && empty.IsChecked, "排除深层文件后保留同级、相似前缀和空目录选择");
             Check(_workspace.RestoreEntries.Count == 0 && !_workspace.RestoreCommand.CanExecute(), "修改勾选后旧预览立即失效");
             RestoreSelectionItemViewModel config = _workspace.RestoreSelectionItems.First(item => item.RelativePath == "Config");
-            Check(config.SelectionLabel.Contains("部分选中", StringComparison.Ordinal), "父目录正确提示部分选中");
+            DataGrid selectionGrid = FindHistoryGrid(_view, _workspace.RestoreSelectionItems) ?? throw new InvalidOperationException("未找到历史文件表格");
+            selectionGrid.ScrollIntoView(config);
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
+            CheckBox configCheckbox = FindCheckBox(_view, config) ?? throw new InvalidOperationException("未找到父目录复选框");
+            Check(config.DisplayIsChecked == null && configCheckbox.IsChecked == null && config.SelectionLabel.Contains("部分选中", StringComparison.Ordinal), "父目录复选框显示部分选中状态");
             ToggleSelectionItem(config);
-            Check(skip.IsChecked && keep.IsChecked, "重新选择部分选中父目录可恢复全部子项选择");
+            Check(config.DisplayIsChecked == true && configCheckbox.IsChecked == true && skip.IsChecked && keep.IsChecked, "点击半选父目录可恢复全部子项选择");
             ToggleSelectionItem(config);
-            Check(!skip.IsChecked && !keep.IsChecked && sibling.IsChecked, "取消重新选中的父目录只清除该目录的选择");
+            Check(config.DisplayIsChecked == false && configCheckbox.IsChecked == false && !skip.IsChecked && !keep.IsChecked && sibling.IsChecked, "再次点击父目录清除该目录选择并保留其他目录");
             ToggleSelectionItem(config);
             ToggleSelectionItem(skip);
             ToggleSelectionItem(skippedDirectory);
@@ -573,7 +584,7 @@ namespace BackupSoftwareManagment.WpfTests
             WaitForIdle(_workspace);
             Check(_workspace.History.Count == 2 && _workspace.SelectedHistory == _workspace.History[0], "加载历史默认选择第一条");
             SnapshotHistoryEntry selected = _workspace.SelectedHistory!;
-            Check(_workspace.SelectedHistoryIdentity.Contains(selected.SnapshotId.ToString("N"), StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains("本地", StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains(selected.CreatedUtc.ToString("yyyy-MM-dd HH:mm:ss"), StringComparison.Ordinal) && _workspace.SelectedHistoryInfo.Contains(selected.Notes, StringComparison.Ordinal), "当前提示包含所选备份的本地和 UTC 时间、ID 和备注");
+            Check(_workspace.SelectedHistoryIdentity.Contains(selected.SnapshotId.ToString("N"), StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains("中国时间 UTC+8", StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains(selected.CreatedUtc.AddHours(8).ToString("yyyy-MM-dd HH:mm:ss"), StringComparison.Ordinal) && _workspace.SelectedHistoryInfo.Contains(selected.Notes, StringComparison.Ordinal), "当前提示包含所选备份的中国时间、ID 和备注");
             DataGrid grid = FindHistoryGrid(_view, _workspace.History) ?? throw new InvalidOperationException("未找到历史表格");
             Check(grid.SelectionMode == DataGridSelectionMode.Single && grid.SelectionUnit == DataGridSelectionUnit.FullRow && grid.CellStyle != null && grid.RowStyle != null, "真实历史表格使用整行单选及选中样式");
             grid.SelectedItem = _workspace.History[1];
