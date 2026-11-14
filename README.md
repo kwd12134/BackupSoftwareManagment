@@ -26,6 +26,15 @@ dotnet build "F:\BackupSoftwareManagment\BackupSoftwareManagment.sln" --configur
 
 WPF 项目固定声明 `win-x64` 还原目标，常规构建和 WinX64 发布共用稳定的依赖锁文件。调整依赖或目标平台时，先正常还原并审核锁文件，再执行上述锁定验证。
 
+在 Windows 交互式桌面运行仓库内的回归测试；测试使用指定的独立目录，不操作现场软件和数据：
+
+```powershell
+dotnet run --project "F:\BackupSoftwareManagment\tests\BackupSoftwareManagment.Tests\BackupSoftwareManagment.Tests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\core-test-build" -- --test-root "F:\Codex-临时工作\BackupSoftwareManagment\core-test-data"
+dotnet run --project "F:\BackupSoftwareManagment\tests\BackupSoftwareManagment.WpfTests\BackupSoftwareManagment.WpfTests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\wpf-test-build" -- --test-root "F:\Codex-临时工作\BackupSoftwareManagment\wpf-test-data"
+```
+
+WPF 测试通过隔离宿主和测试对话框验证界面及命令，不代替现场鼠标操作和设备验收。执行时请使用专用测试目录，不要指向生产软件或备份库。
+
 使用发布目录启动；测试时可将工具自身数据重定向到专用临时目录：
 
 ```powershell

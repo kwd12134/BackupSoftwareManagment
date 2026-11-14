@@ -817,6 +817,7 @@ namespace BackupSoftwareManagment.ViewModels
             foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
             {
                 item.SelectionChanged -= OnRestoreSelectionChanged;
+                item.CoveredSelectionRemovalRequested -= OnCoveredSelectionRemovalRequested;
             }
             RestoreSelectionItems.Clear();
             if (manifest != null)
@@ -834,6 +835,7 @@ namespace BackupSoftwareManagment.ViewModels
                 foreach (RestoreSelectionItemViewModel item in items)
                 {
                     item.SelectionChanged += OnRestoreSelectionChanged;
+                    item.CoveredSelectionRemovalRequested += OnCoveredSelectionRemovalRequested;
                     RestoreSelectionItems.Add(item);
                 }
             }
@@ -881,21 +883,73 @@ namespace BackupSoftwareManagment.ViewModels
             return StringComparer.OrdinalIgnoreCase.Compare(first.RelativePath, second.RelativePath);
         }
 
-        /// <summary>响应用户更改勾选，重新计算目录覆盖并使旧预览失效。</summary>
+        /// <summary>响应用户更改勾选；取消目录时清除其子项选择，并使旧预览失效。</summary>
         /// <param name="sender">发生变化的历史条目。</param>
         /// <param name="e">选择变化通知。</param>
         private void OnRestoreSelectionChanged(object? sender, EventArgs e)
         {
             if (!_updatingRestoreSelection)
             {
+                if (sender is RestoreSelectionItemViewModel changed && changed.IsDirectory && !changed.IsChecked)
+                {
+                    foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+                    {
+                        if (!ReferenceEquals(item, changed) && IsRestorePathWithin(item.RelativePath, changed.RelativePath))
+                        {
+                            item.ClearSelection();
+                        }
+                    }
+                }
                 UpdateRestoreSelection();
             }
         }
 
-        /// <summary>依据显式目录勾选刷新子项显示，清除旧恢复计划并刷新命令。</summary>
+        /// <summary>取消被父目录覆盖的项目，将其余已选历史项目展开，避免祖先目录重新包含它。</summary>
+        /// <param name="sender">用户取消的历史文件或目录。</param>
+        /// <param name="e">取消请求通知。</param>
+        private void OnCoveredSelectionRemovalRequested(object? sender, EventArgs e)
+        {
+            RestoreSelectionItemViewModel removed = (RestoreSelectionItemViewModel)sender!;
+            HashSet<RestoreSelectionItemViewModel> retained = new HashSet<RestoreSelectionItemViewModel>();
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                bool isRemoved = IsRestorePathWithin(item.RelativePath, removed.RelativePath);
+                bool isAncestor = item.IsDirectory && IsRestorePathWithin(removed.RelativePath, item.RelativePath);
+                if (item.IsChecked && !isRemoved && !isAncestor)
+                {
+                    retained.Add(item);
+                }
+            }
+
+            _updatingRestoreSelection = true;
+            try
+            {
+                foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+                {
+                    item.SetCoveredByDirectory(false);
+                    item.IsChecked = retained.Contains(item);
+                }
+            }
+            finally
+            {
+                _updatingRestoreSelection = false;
+            }
+            UpdateRestoreSelection();
+        }
+
+        /// <summary>按完整路径段判断历史条目是否等于指定路径或位于其下。</summary>
+        /// <param name="path">历史相对路径。</param>
+        /// <param name="root">待比较的相对路径；点号表示根目录。</param>
+        /// <returns>路径相等或位于指定路径下时为 true。</returns>
+        private static bool IsRestorePathWithin(string path, string root)
+        {
+            return root == "." || string.Equals(path, root, StringComparison.OrdinalIgnoreCase) || path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>刷新目录覆盖和部分选中提示，清除旧恢复计划并刷新命令。</summary>
         private void UpdateRestoreSelection()
         {
-            List<string> directories = new List<string>();
+            HashSet<string> directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
             {
                 if (item.IsDirectory && item.IsExplicitlySelected)
@@ -905,16 +959,28 @@ namespace BackupSoftwareManagment.ViewModels
             }
             foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
             {
-                bool covered = false;
-                foreach (string directory in directories)
+                bool covered = item.RelativePath != "." && directories.Contains(".");
+                string? parent = Path.GetDirectoryName(item.RelativePath);
+                while (!covered && !string.IsNullOrEmpty(parent))
                 {
-                    if (!string.Equals(item.RelativePath, directory, StringComparison.OrdinalIgnoreCase) && (directory == "." || item.RelativePath.StartsWith(directory + "\\", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        covered = true;
-                        break;
-                    }
+                    covered = directories.Contains(parent);
+                    parent = Path.GetDirectoryName(parent);
                 }
                 item.SetCoveredByDirectory(covered);
+            }
+            HashSet<string> partialDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                if (!item.IsChecked || item.RelativePath == ".")
+                {
+                    continue;
+                }
+                partialDirectories.Add(".");
+                AddRestoreSelectionParents(item.RelativePath, partialDirectories);
+            }
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                item.SetPartiallySelected(item.IsDirectory && !item.IsChecked && partialDirectories.Contains(item.RelativePath));
             }
             ClearRestorePlan();
             RaisePropertyChanged(nameof(RestoreSelectionSummary));
@@ -981,7 +1047,7 @@ namespace BackupSoftwareManagment.ViewModels
             UpdateRestoreSelection();
         }
 
-        /// <summary>显式选择全部历史条目，备份后新增的内容仍保留。</summary>
+        /// <summary>选择历史根目录以包含全部历史条目，备份后新增的内容仍保留。</summary>
         private void ExecuteSelectAllRestoreItemsCommand()
         {
             _updatingRestoreSelection = true;
@@ -990,7 +1056,7 @@ namespace BackupSoftwareManagment.ViewModels
                 foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
                 {
                     item.SetCoveredByDirectory(false);
-                    item.IsChecked = true;
+                    item.IsChecked = item.RelativePath == ".";
                 }
             }
             finally

@@ -8,6 +8,7 @@ namespace BackupSoftwareManagment.ViewModels
     {
         private bool _isExplicitlySelected;
         private bool _isCoveredByDirectory;
+        private bool _isPartiallySelected;
 
         /// <summary>创建一个未勾选的历史文件或目录，不读取目标文件系统。</summary>
         /// <param name="relativePath">历史清单中的相对路径；点号表示软件根目录。</param>
@@ -26,6 +27,8 @@ namespace BackupSoftwareManagment.ViewModels
 
         /// <summary>显式勾选发生变化时通知所属恢复工作区更新范围。</summary>
         internal event EventHandler? SelectionChanged;
+        /// <summary>请求从已选择的父目录中移除本条目及其子项。</summary>
+        internal event EventHandler? CoveredSelectionRemovalRequested;
 
         /// <summary>获取历史清单中的相对路径。</summary>
         public string RelativePath { get; }
@@ -42,10 +45,8 @@ namespace BackupSoftwareManagment.ViewModels
         /// <summary>获取用于显示的路径；根目录使用中文说明。</summary>
         public string DisplayPath => RelativePath == "." ? "软件根目录（整个备份范围）" : RelativePath;
         /// <summary>获取勾选的来源，避免把父目录包含误认为单独选择。</summary>
-        public string SelectionLabel => _isCoveredByDirectory ? "已包含于所选目录" : IsDirectory ? "勾选目录内历史有效范围" : "可单独勾选";
-        /// <summary>获取父目录未被选择时是否允许调整本条勾选。</summary>
-        public bool CanSelect => !_isCoveredByDirectory;
-        /// <summary>获取或设置界面勾选状态；父目录覆盖的状态不可单独更改。</summary>
+        public string SelectionLabel => _isCoveredByDirectory ? "已包含于所选目录，可单独取消" : _isPartiallySelected ? "部分选中" : IsDirectory ? "勾选目录内历史有效范围" : "可单独勾选";
+        /// <summary>获取或设置界面勾选状态；取消已被父目录覆盖的条目时请求工作区拆分选区。</summary>
         public bool IsChecked
         {
             get => _isExplicitlySelected || _isCoveredByDirectory;
@@ -53,6 +54,10 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 if (_isCoveredByDirectory)
                 {
+                    if (!value)
+                    {
+                        CoveredSelectionRemovalRequested?.Invoke(this, EventArgs.Empty);
+                    }
                     return;
                 }
                 if (SetProperty(ref _isExplicitlySelected, value))
@@ -75,7 +80,17 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 _isCoveredByDirectory = covered;
                 RaisePropertyChanged(nameof(IsChecked));
-                RaisePropertyChanged(nameof(CanSelect));
+                RaisePropertyChanged(nameof(SelectionLabel));
+            }
+        }
+
+        /// <summary>更新目录的部分选中提示，不改变实际恢复范围。</summary>
+        /// <param name="partiallySelected">目录自身未选中但存在已选后代时为 true。</param>
+        internal void SetPartiallySelected(bool partiallySelected)
+        {
+            if (_isPartiallySelected != partiallySelected)
+            {
+                _isPartiallySelected = partiallySelected;
                 RaisePropertyChanged(nameof(SelectionLabel));
             }
         }
