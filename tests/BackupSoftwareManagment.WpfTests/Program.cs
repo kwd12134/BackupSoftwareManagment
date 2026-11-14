@@ -172,6 +172,7 @@ namespace BackupSoftwareManagment.WpfTests
             CreateAdditionalHistory();
             VerifySyntheticParents();
             VerifyMinimumWindow();
+            VerifyFileSizeAndHashDisplay();
             VerifySelectionControls();
             VerifyChangedDisplayedManifest();
             VerifyRestoreCommands();
@@ -290,6 +291,33 @@ namespace BackupSoftwareManagment.WpfTests
             return new BackupWorkspaceViewModel(_scanner, _snapshots, _libraryValidator, _settings, _restorePlanner, _restoreService, _dialogs, _logger);
         }
 
+        /// <summary>检查容量边界、原始数值排序和真实历史文件单元格的完整哈希提示。</summary>
+        private void VerifyFileSizeAndHashDisplay()
+        {
+            FileSizeConverter converter = new FileSizeConverter();
+            System.Globalization.CultureInfo culture = System.Globalization.CultureInfo.InvariantCulture;
+            Check((string)converter.Convert(0L, typeof(string), null!, culture) == "0 B" && (string)converter.Convert(1023L, typeof(string), null!, culture) == "1023 B", "容量不足 1 KB 时保留字节数");
+            Check((string)converter.Convert(1024L, typeof(string), null!, culture) == "1 KB" && (string)converter.Convert(1048576L, typeof(string), null!, culture) == "1 MB", "容量按 1024 进位显示 KB 和 MB");
+            Check((string)converter.Convert(null!, typeof(string), null!, culture) == string.Empty, "目录无文件长度时显示空容量");
+
+            TabItem filesTab = FindTab(_view, "历史文件") ?? throw new InvalidOperationException("未找到历史文件页");
+            filesTab.IsSelected = true;
+            DataGrid grid = FindHistoryGrid(_view, _workspace.RestoreSelectionView) ?? throw new InvalidOperationException("未找到历史文件表格");
+            DataGridColumn sizeColumn = grid.Columns.First(column => string.Equals(column.Header as string, "大小", StringComparison.Ordinal));
+            Check(sizeColumn.SortMemberPath == "Length", "容量列按底层字节数排序");
+            grid.Items.SortDescriptions.Add(new SortDescription(sizeColumn.SortMemberPath, ListSortDirection.Ascending));
+            long[] sortedLengths = grid.Items.Cast<RestoreSelectionItemViewModel>().Where(item => item.Length.HasValue).Select(item => item.Length!.Value).ToArray();
+            Check(sortedLengths.SequenceEqual(sortedLengths.OrderBy(length => length)), "容量列排序结果按字节数升序排列");
+            grid.Items.SortDescriptions.Clear();
+
+            RestoreSelectionItemViewModel file = _workspace.RestoreSelectionItems.First(item => !item.IsDirectory);
+            grid.ScrollIntoView(file);
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
+            DataGridColumn hashColumn = grid.Columns.First(column => string.Equals(column.Header as string, "哈希（悬停查看）", StringComparison.Ordinal));
+            TextBlock hashCell = hashColumn.GetCellContent(file) as TextBlock ?? throw new InvalidOperationException("未找到历史文件哈希单元格");
+            Check(file.Sha256.Length == 64 && string.Equals(hashCell.ToolTip as string, file.Sha256, StringComparison.Ordinal), "历史文件哈希单元格悬停提示显示完整 SHA-256");
+        }
+
         /// <summary>通过真实异步命令验证历史文件、恢复确认与撤销。</summary>
         private void VerifyRestoreCommands()
         {
@@ -382,6 +410,20 @@ namespace BackupSoftwareManagment.WpfTests
             _workspace.PreviewRestoreCommand.Execute();
             WaitForIdle(_workspace);
             Check(_workspace.RestoreCommand.CanExecute(), "全选后生成可执行预览");
+            _workspace.RestorePathSearch = "config/nested/KEEP.CFG";
+            Check(_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Count() == 1 && _workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().First().RelativePath == @"Config\Nested\keep.cfg", "路径搜索忽略大小写并支持正斜杠");
+            Check(_workspace.RestoreSelectionItems.All(item => item.IsChecked) && _workspace.RestoreCommand.CanExecute(), "搜索只改变显示，隐藏的已选条目和恢复预览保持有效");
+            _workspace.RestorePathSearch = "没有此路径";
+            Check(!_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Any() && _workspace.RestoreSelectionItems.All(item => item.IsChecked) && _workspace.RestoreCommand.CanExecute(), "无匹配搜索不改变全量选区和预览");
+            _workspace.VerifyCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(_workspace.RestorePathSearch == "没有此路径" && _workspace.RestoreSelectionItems.All(item => item.IsChecked), "校验同一历史后保留搜索和全部勾选");
+            _workspace.ClearRestoreSelectionCommand.Execute();
+            Check(_workspace.RestoreSelectionItems.All(item => !item.IsChecked) && !_workspace.RestoreCommand.CanExecute(), "搜索无结果时清空仍影响全部历史选区");
+            _workspace.SelectAllRestoreItemsCommand.Execute();
+            Check(_workspace.RestoreSelectionItems.All(item => item.IsChecked) && !_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Any(), "搜索无结果时全选仍覆盖全部历史内容");
+            _workspace.RestorePathSearch = string.Empty;
+            Check(_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Count() == _workspace.RestoreSelectionItems.Count && _workspace.RestoreSelectionItems.All(item => item.IsChecked), "清除搜索恢复全部显示并保留勾选");
             RestoreSelectionItemViewModel skip = _workspace.RestoreSelectionItems.First(item => item.RelativePath == @"Config\Nested\skip.cfg");
             RestoreSelectionItemViewModel keep = _workspace.RestoreSelectionItems.First(item => item.RelativePath == @"Config\Nested\keep.cfg");
             RestoreSelectionItemViewModel skippedDirectory = _workspace.RestoreSelectionItems.First(item => item.RelativePath == @"Config\SkipDir");
@@ -391,7 +433,7 @@ namespace BackupSoftwareManagment.WpfTests
             Check(!skip.IsChecked && keep.IsChecked && sibling.IsChecked && empty.IsChecked, "排除深层文件后保留同级、相似前缀和空目录选择");
             Check(_workspace.RestoreEntries.Count == 0 && !_workspace.RestoreCommand.CanExecute(), "修改勾选后旧预览立即失效");
             RestoreSelectionItemViewModel config = _workspace.RestoreSelectionItems.First(item => item.RelativePath == "Config");
-            DataGrid selectionGrid = FindHistoryGrid(_view, _workspace.RestoreSelectionItems) ?? throw new InvalidOperationException("未找到历史文件表格");
+            DataGrid selectionGrid = FindHistoryGrid(_view, _workspace.RestoreSelectionView) ?? throw new InvalidOperationException("未找到历史文件表格");
             selectionGrid.ScrollIntoView(config);
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
             CheckBox configCheckbox = FindCheckBox(_view, config) ?? throw new InvalidOperationException("未找到父目录复选框");
@@ -414,15 +456,18 @@ namespace BackupSoftwareManagment.WpfTests
             _workspace.PreviewRestoreCommand.Execute();
             WaitForIdle(_workspace);
             Check(_workspace.RestoreEntries.Any(entry => entry.RelativePath == @"Config\Nested\keep.cfg") && _workspace.RestoreEntries.Any(entry => entry.RelativePath == @"Config2\sibling.cfg") && _workspace.RestoreEntries.Any(entry => entry.RelativePath == @"Config\Empty") && !_workspace.RestoreEntries.Any(entry => entry.RelativePath == @"Config\Nested\skip.cfg" || entry.RelativePath == @"Config\SkipDir\production.log"), "重新预览包含所选文件和空目录，不含排除文件及生产记录");
+            _workspace.RestorePathSearch = "keep.cfg";
+            Check(_workspace.RestoreCommand.CanExecute() && sibling.IsChecked && !_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Any(item => item.RelativePath == sibling.RelativePath), "执行恢复前搜索不隐藏实际恢复范围或使预览失效");
             _dialogs.Confirmations.Enqueue(true);
             _workspace.RestoreCommand.Execute();
             WaitForIdle(_workspace);
-            Check(_workspace.Message.Contains("恢复完成", StringComparison.Ordinal) && File.ReadAllText(keepPath, Encoding.UTF8) == "历史保留配置" && File.ReadAllText(siblingPath, Encoding.UTF8) == "历史相似路径配置" && Directory.Exists(emptyPath), "真实恢复所选历史文件及空目录");
+            Check(_workspace.Message.Contains("恢复完成", StringComparison.Ordinal) && File.ReadAllText(keepPath, Encoding.UTF8) == "历史保留配置" && File.ReadAllText(siblingPath, Encoding.UTF8) == "历史相似路径配置" && Directory.Exists(emptyPath), "真实恢复所选及搜索隐藏的历史文件和空目录");
             Check(File.ReadAllText(skipPath, Encoding.UTF8) == "当前排除配置" && File.ReadAllText(productionPath, Encoding.UTF8) == "当前生产记录", "真实恢复保留排除文件和生产记录");
             _dialogs.Confirmations.Enqueue(true);
             _workspace.UndoRestoreCommand.Execute();
             WaitForIdle(_workspace);
             Check(_workspace.Message.Contains("已撤销", StringComparison.Ordinal) && File.ReadAllText(keepPath, Encoding.UTF8) == "当前保留配置" && File.ReadAllText(skipPath, Encoding.UTF8) == "当前排除配置" && File.ReadAllText(productionPath, Encoding.UTF8) == "当前生产记录" && !Directory.Exists(emptyPath), "撤销恢复保留排除内容并还原所选范围");
+            _workspace.RestorePathSearch = string.Empty;
         }
 
         /// <summary>滚动到历史条目并触发真实复选框的自动化切换。</summary>
@@ -431,7 +476,7 @@ namespace BackupSoftwareManagment.WpfTests
         {
             TabItem filesTab = FindTab(_view, "历史文件") ?? throw new InvalidOperationException("未找到历史文件页");
             filesTab.IsSelected = true;
-            DataGrid grid = FindHistoryGrid(_view, _workspace.RestoreSelectionItems) ?? throw new InvalidOperationException("未找到历史文件表格");
+            DataGrid grid = FindHistoryGrid(_view, _workspace.RestoreSelectionView) ?? throw new InvalidOperationException("未找到历史文件表格");
             grid.ScrollIntoView(item);
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
             CheckBox checkbox = FindCheckBox(_view, item) ?? throw new InvalidOperationException("未找到历史条目复选框：" + item.RelativePath);
@@ -448,11 +493,13 @@ namespace BackupSoftwareManagment.WpfTests
             filesTab.IsSelected = true;
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
             ScrollViewer normalScroller = FindScroller(_view, "WorkspaceScrollViewer") ?? throw new InvalidOperationException("未找到常规窗口滚动容器");
-            DataGrid normalGrid = FindHistoryGrid(_view, _workspace.RestoreSelectionItems) ?? throw new InvalidOperationException("未找到常规窗口历史文件表格");
+            DataGrid normalGrid = FindHistoryGrid(_view, _workspace.RestoreSelectionView) ?? throw new InvalidOperationException("未找到常规窗口历史文件表格");
             Console.WriteLine($"常规窗口：高度={normalScroller.ActualHeight:F1}，可视区={normalScroller.ViewportHeight:F1}，内容区={normalScroller.ExtentHeight:F1}，滚动范围={normalScroller.ScrollableHeight:F1}，表格高度={normalGrid.ActualHeight:F1}");
             Check(normalGrid.ActualHeight >= 200 && normalScroller.ScrollableHeight <= 1, "常规窗口列表填满可用空间且不产生多余纵向滚动");
             RestoreSelectionItemViewModel file = _workspace.RestoreSelectionItems.First(item => !item.IsDirectory && item.RelativePath == "settings.cfg");
             RestoreSelectionItemViewModel directory = _workspace.RestoreSelectionItems.First(item => item.IsDirectory && item.RelativePath == ".");
+            normalGrid.ScrollIntoView(file);
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
             CheckBox checkbox = FindCheckBox(_view, file) ?? throw new InvalidOperationException("未找到文件复选框");
             Check(checkbox.IsEnabled && checkbox.IsChecked == false, "只读历史表格中的文件复选框可交互");
             CheckBoxAutomationPeer peer = new CheckBoxAutomationPeer(checkbox);
@@ -502,14 +549,18 @@ namespace BackupSoftwareManagment.WpfTests
                 }
             };
             _workspace.History.Add(synthetic);
+            _workspace.RestorePathSearch = "原历史搜索";
             _workspace.SelectedHistory = synthetic;
+            Check(_workspace.RestorePathSearch.Length == 0 && _workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Count() == _workspace.RestoreSelectionItems.Count, "切换历史自动清除搜索并显示新历史全部内容");
             Check(_workspace.RestoreSelectionItems.Count(item => item.IsDirectory && string.Equals(item.RelativePath, ".", StringComparison.OrdinalIgnoreCase)) == 1 && _workspace.RestoreSelectionItems.Count(item => item.IsDirectory && string.Equals(item.RelativePath, "Config", StringComparison.OrdinalIgnoreCase)) == 1 && _workspace.RestoreSelectionItems.Count(item => item.IsDirectory && string.Equals(item.RelativePath, @"Config\Product", StringComparison.OrdinalIgnoreCase)) == 1, "历史父目录与根目录生成并按大小写去重");
             Check(_workspace.RestoreSelectionItems.All(item => !item.RelativePath.Contains('/')), "历史正斜杠路径统一为反斜杠显示和选择");
             RestoreSelectionItemViewModel parent = _workspace.RestoreSelectionItems.First(item => item.IsDirectory && string.Equals(item.RelativePath, "Config", StringComparison.OrdinalIgnoreCase));
             parent.IsChecked = true;
             Check(_workspace.RestoreSelectionItems.Where(item => !item.IsDirectory).All(item => item.IsChecked), "合成父目录勾选覆盖相同路径下的历史文件");
+            _workspace.RestorePathSearch = "recipe";
             _workspace.History.Remove(synthetic);
             _workspace.SelectedHistory = previous;
+            Check(_workspace.RestorePathSearch.Length == 0, "回到其他历史时清除前一历史的搜索");
         }
 
         /// <summary>同 ID 清单在界面显示后变化时禁止基于旧内容确认恢复。</summary>
@@ -541,7 +592,7 @@ namespace BackupSoftwareManagment.WpfTests
             TabItem tab = FindTab(window, "历史文件") ?? throw new InvalidOperationException("最小窗口未找到历史文件页");
             tab.IsSelected = true;
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(window.UpdateLayout));
-            DataGrid grid = FindHistoryGrid(window, _workspace.RestoreSelectionItems) ?? throw new InvalidOperationException("最小窗口未找到勾选表格");
+            DataGrid grid = FindHistoryGrid(window, _workspace.RestoreSelectionView) ?? throw new InvalidOperationException("最小窗口未找到勾选表格");
             Check(grid.Columns[2].MinWidth >= 220 && grid.Columns[2].ActualWidth >= 220, "最小窗口中文件路径列保持可读宽度并支持水平滚动");
             Button selectAll = FindButton(window, "全选历史内容") ?? throw new InvalidOperationException("最小窗口未找到全选按钮");
             Point buttonPosition = selectAll.TranslatePoint(new Point(0, 0), window);
@@ -550,6 +601,8 @@ namespace BackupSoftwareManagment.WpfTests
             Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(window.UpdateLayout));
             Point gridPosition = grid.TranslatePoint(new Point(0, 0), window);
             RestoreSelectionItemViewModel file = _workspace.RestoreSelectionItems.First(item => !item.IsDirectory && item.RelativePath == "settings.cfg");
+            grid.ScrollIntoView(file);
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(window.UpdateLayout));
             CheckBox checkbox = FindCheckBox(window, file) ?? throw new InvalidOperationException("最小窗口未找到文件复选框");
             Point checkboxPosition = checkbox.TranslatePoint(new Point(0, 0), window);
             Console.WriteLine($"最小窗口：滚动范围={scroller.ScrollableHeight:F1}，表格 Y={gridPosition.Y:F1} 高={grid.ActualHeight:F1}，复选框 Y={checkboxPosition.Y:F1}；全选按钮初始 Y={buttonPosition.Y:F1}");

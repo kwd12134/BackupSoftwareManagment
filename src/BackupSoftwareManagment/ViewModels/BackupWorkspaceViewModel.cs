@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Data;
 using BackupSoftwareManagment.Core.Backups;
 using BackupSoftwareManagment.Core.Logging;
 using BackupSoftwareManagment.Core.Models;
@@ -39,6 +41,7 @@ namespace BackupSoftwareManagment.ViewModels
         private string _message = "请选择软件档案和备份库，再预览实际范围。";
         private string _restoreOutcome = string.Empty;
         private string _notes = string.Empty;
+        private string _restorePathSearch = string.Empty;
         private bool _settingsAvailable;
         private bool _catalogAvailable;
         private bool _isBusy;
@@ -83,6 +86,8 @@ namespace BackupSoftwareManagment.ViewModels
             _restoreService = restoreService;
             _dialogs = dialogs;
             _logger = logger;
+            RestoreSelectionView = CollectionViewSource.GetDefaultView(RestoreSelectionItems);
+            RestoreSelectionView.Filter = MatchesRestorePath;
             ExecuteReloadLibraryCommand();
             RefreshPendingRestore();
         }
@@ -119,6 +124,30 @@ namespace BackupSoftwareManagment.ViewModels
         public ObservableCollection<RestorePlanEntry> RestoreEntries { get; } = new ObservableCollection<RestorePlanEntry>();
         /// <summary>获取所选历史中可供勾选的文件和目录。</summary>
         public ObservableCollection<RestoreSelectionItemViewModel> RestoreSelectionItems { get; } = new ObservableCollection<RestoreSelectionItemViewModel>();
+        /// <summary>获取仅用于显示的历史文件筛选视图，不改变实际恢复范围。</summary>
+        public ICollectionView RestoreSelectionView { get; }
+        /// <summary>获取或设置历史相对路径的搜索文字，搜索不会改变勾选或恢复预览。</summary>
+        public string RestorePathSearch
+        {
+            get => _restorePathSearch;
+            set
+            {
+                if (SetProperty(ref _restorePathSearch, value))
+                {
+                    RestoreSelectionView.Refresh();
+                }
+            }
+        }
+
+        /// <summary>判断历史条目路径是否包含搜索文字；搜索使用 Windows 路径分隔符且忽略大小写。</summary>
+        /// <param name="value">历史文件或目录条目。</param>
+        /// <returns>搜索为空或相对路径包含搜索文字时返回 true。</returns>
+        private bool MatchesRestorePath(object value)
+        {
+            RestoreSelectionItemViewModel item = (RestoreSelectionItemViewModel)value;
+            string search = _restorePathSearch.Trim().Replace('/', '\\');
+            return search.Length == 0 || item.DisplayPath.Contains(search, StringComparison.OrdinalIgnoreCase) || item.RelativePath.Contains(search, StringComparison.OrdinalIgnoreCase);
+        }
         /// <summary>获取用户明确勾选的恢复范围及包含的历史文件数量。</summary>
         public string RestoreSelectionSummary
         {
@@ -161,6 +190,7 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 if (SetProperty(ref _selectedHistory, value))
                 {
+                    RestorePathSearch = string.Empty;
                     RaisePropertyChanged(nameof(HistoryDetails));
                     RaisePropertyChanged(nameof(SelectedHistoryIdentity));
                     RaisePropertyChanged(nameof(SelectedHistoryInfo));
@@ -554,11 +584,12 @@ namespace BackupSoftwareManagment.ViewModels
             }
         }
 
-        /// <summary>后台核对快照文件及清单，不修改备注、保护或现场验证标记。</summary>
+        /// <summary>后台核对快照文件及清单，保留同一历史的勾选和搜索，不修改备注、保护或现场验证标记。</summary>
         private async void ExecuteVerifyCommand()
         {
             SnapshotHistoryEntry selected = SelectedHistory!;
             RestoreSelection priorSelection = CreateRestoreSelection(true);
+            string priorSearch = RestorePathSearch;
             try
             {
                 BeginTask("正在检查备份完整性……");
@@ -571,6 +602,7 @@ namespace BackupSoftwareManagment.ViewModels
                 History.Insert(index, selected);
                 SelectedHistory = selected;
                 ApplyRestoreSelection(priorSelection);
+                RestorePathSearch = priorSearch;
                 RaisePropertyChanged(nameof(SelectedHistoryInfo));
                 Message = result.Message;
                 if (result.Success)

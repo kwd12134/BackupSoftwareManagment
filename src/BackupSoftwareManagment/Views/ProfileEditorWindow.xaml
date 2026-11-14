@@ -48,14 +48,14 @@
               <Button Grid.Column="1" Margin="10,0,0,0" Content="选择 exe…" Command="{Binding ChooseExecutableCommand}" Style="{StaticResource ActionButtonStyle}" />
               <Button Grid.Column="2" Margin="7,0,0,0" Content="清除" Command="{Binding ClearExecutableCommand}" Style="{StaticResource ActionButtonStyle}" />
             </Grid>
-            <TextBlock Margin="0,6,0,0" Text="关联程序用于档案记录，不自动加入备份范围。" Style="{StaticResource SecondaryTextStyle}" />
+            <TextBlock Margin="0,6,0,0" Text="关联程序用于备份和恢复前检查运行状态，备份时记录版本和校验值；程序本身不会自动加入备份范围。" Style="{StaticResource SecondaryTextStyle}" />
             <TextBlock Margin="0,15,0,7" Text="备注（可选）" FontWeight="SemiBold" />
             <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource InputTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="66" VerticalScrollBarVisibility="Auto" />
           </StackPanel>
         </Border>
 
         <TextBlock Margin="0,22,0,7" Text="包含范围" Style="{StaticResource SectionTitleStyle}" />
-        <TextBlock Margin="0,0,0,12" Text="下方保存相对于根目录的路径；“.”表示根目录。文件夹将用于后续递归备份，排除项优先。" Style="{StaticResource SecondaryTextStyle}" />
+        <TextBlock Margin="0,0,0,12" Text="下方保存相对于根目录的路径；“.”表示根目录。备份时递归处理所选文件夹，排除项优先。" Style="{StaticResource SecondaryTextStyle}" />
         <Grid>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />

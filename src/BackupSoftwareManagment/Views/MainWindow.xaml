@@ -16,13 +16,13 @@
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
-    <Border Padding="26,20" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
+    <Border Padding="26,10" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,0,1">
       <StackPanel>
         <TextBlock Text="软件备份管理" FontSize="24" FontWeight="SemiBold" />
-        <TextBlock Margin="0,6,0,0" Text="管理软件档案、备份历史与恢复" Style="{StaticResource SecondaryTextStyle}" />
+        <TextBlock Margin="0,2,0,0" Text="管理软件档案、备份历史与恢复" Style="{StaticResource SecondaryTextStyle}" />
       </StackPanel>
     </Border>
-    <Border Grid.Row="1" Margin="24,16,24,0" Padding="14,10" BorderThickness="1" CornerRadius="3">
+    <Border Grid.Row="1" Margin="24,8,24,0" Padding="14,6" BorderThickness="1" CornerRadius="3">
       <Border.Style>
         <Style TargetType="Border">
           <Setter Property="Background" Value="{StaticResource AccentLightBrush}" />
@@ -41,7 +41,7 @@
       <TextBlock Text="{Binding ProfileStoreMessage}" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
     </Border>
 
-    <Grid Grid.Row="2" Margin="24,18,24,20">
+    <Grid Grid.Row="2" Margin="24,10,24,10">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="300" />
         <ColumnDefinition Width="18" />
@@ -158,7 +158,7 @@
       </TabControl>
     </Grid>
 
-    <Border Grid.Row="3" Padding="24,14" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,1,0,0">
+    <Border Grid.Row="3" Padding="24,8" Background="{StaticResource PanelBackgroundBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,1,0,0">
       <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
