@@ -43,6 +43,7 @@ namespace BackupSoftwareManagment.ViewModels
         private bool _canCancelTask;
         private bool _hasPendingRestore;
         private bool _canResolvePendingRestore;
+        private bool _updatingRestoreSelection;
         private string _pendingRestoreMessage = string.Empty;
         private SnapshotHistoryEntry? _selectedHistory;
         private DelegateCommand? _ChooseLibraryCommand;
@@ -58,6 +59,8 @@ namespace BackupSoftwareManagment.ViewModels
         private DelegateCommand? _UndoRestoreCommand;
         private DelegateCommand? _RefreshPendingCommand;
         private DelegateCommand? _OpenHistoryFilesCommand;
+        private DelegateCommand? _SelectAllRestoreItemsCommand;
+        private DelegateCommand? _ClearRestoreSelectionCommand;
 
         /// <summary>组合备份操作依赖并读取工具设置；设置失败只禁用文件任务，不影响主窗口启动。</summary>
         /// <param name="scanner">真实范围扫描。</param>
@@ -110,6 +113,38 @@ namespace BackupSoftwareManagment.ViewModels
         public string PendingRestoreMessage { get => _pendingRestoreMessage; private set => SetProperty(ref _pendingRestoreMessage, value); }
         /// <summary>获取历史恢复预览的逐项差异。</summary>
         public ObservableCollection<RestorePlanEntry> RestoreEntries { get; } = new ObservableCollection<RestorePlanEntry>();
+        /// <summary>获取所选历史中可供勾选的文件和目录。</summary>
+        public ObservableCollection<RestoreSelectionItemViewModel> RestoreSelectionItems { get; } = new ObservableCollection<RestoreSelectionItemViewModel>();
+        /// <summary>获取用户明确勾选的恢复范围及包含的历史文件数量。</summary>
+        public string RestoreSelectionSummary
+        {
+            get
+            {
+                int directories = 0;
+                int files = 0;
+                int includedFiles = 0;
+                foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+                {
+                    if (item.IsChecked && !item.IsDirectory)
+                    {
+                        includedFiles++;
+                    }
+                    if (!item.IsExplicitlySelected || item.IsCoveredByDirectory)
+                    {
+                        continue;
+                    }
+                    if (item.IsDirectory)
+                    {
+                        directories++;
+                    }
+                    else
+                    {
+                        files++;
+                    }
+                }
+                return directories == 0 && files == 0 ? "尚未勾选恢复内容，请在“历史文件”中选择。" : $"已选择整目录 {directories} 个、单独文件 {files} 个，共包含历史文件 {includedFiles} 个。";
+            }
+        }
         /// <summary>获取实际范围条目；目录排除不会展开其子树。</summary>
         public ObservableCollection<ScopeEntry> PreviewEntries { get; } = new ObservableCollection<ScopeEntry>();
         /// <summary>获取独立清单构建的只读历史列表。</summary>
@@ -126,6 +161,7 @@ namespace BackupSoftwareManagment.ViewModels
                     RaisePropertyChanged(nameof(SelectedHistoryIdentity));
                     RaisePropertyChanged(nameof(SelectedHistoryInfo));
                     ClearRestorePlan();
+                    LoadRestoreSelectionItems(value?.Manifest);
                     RefreshCommands();
                 }
             }
@@ -214,6 +250,10 @@ namespace BackupSoftwareManagment.ViewModels
         public DelegateCommand RefreshPendingCommand => _RefreshPendingCommand ?? (_RefreshPendingCommand = new DelegateCommand(ExecuteRefreshPendingCommand, CanRefreshPending));
         /// <summary>获取校验后打开所选历史文件目录的命令。</summary>
         public DelegateCommand OpenHistoryFilesCommand => _OpenHistoryFilesCommand ?? (_OpenHistoryFilesCommand = new DelegateCommand(ExecuteOpenHistoryFilesCommand, CanVerify));
+        /// <summary>获取显式选择全部历史文件和目录的命令。</summary>
+        public DelegateCommand SelectAllRestoreItemsCommand => _SelectAllRestoreItemsCommand ?? (_SelectAllRestoreItemsCommand = new DelegateCommand(ExecuteSelectAllRestoreItemsCommand, CanChangeRestoreSelection));
+        /// <summary>获取清空本次恢复勾选的命令。</summary>
+        public DelegateCommand ClearRestoreSelectionCommand => _ClearRestoreSelectionCommand ?? (_ClearRestoreSelectionCommand = new DelegateCommand(ExecuteClearRestoreSelectionCommand, CanChangeRestoreSelection));
 
         /// <summary>同步主列表的已保存档案，切换后丢弃过期预览，不修改档案对象。</summary>
         /// <param name="profile">当前选中档案，可以为空。</param>
@@ -274,16 +314,22 @@ namespace BackupSoftwareManagment.ViewModels
             return CanPreview() && !_hasPendingRestore && _preview != null && _preview.CanBackup;
         }
         /// <summary>判断是否可对所选历史生成恢复预览。</summary>
-        /// <returns>档案及历史有效、没有待处理恢复且空闲时为 true。</returns>
+        /// <returns>档案及历史有效、已明确勾选且没有待处理恢复时为 true。</returns>
         private bool CanPreviewRestore()
         {
-            return CanVerify() && _catalogAvailable && !_hasPendingRestore;
+            return CanVerify() && _catalogAvailable && !_hasPendingRestore && HasRestoreSelection();
+        }
+        /// <summary>判断历史清单是否可供调整恢复勾选。</summary>
+        /// <returns>空闲且有效历史包含可选条目时为 true。</returns>
+        private bool CanChangeRestoreSelection()
+        {
+            return !IsBusy && SelectedHistory?.Manifest != null && RestoreSelectionItems.Count > 0;
         }
         /// <summary>判断是否有可执行的恢复预览。</summary>
-        /// <returns>已选历史和当前计划一致且允许恢复时为 true。</returns>
+        /// <returns>已选历史和当前计划一致、具有冻结选区且允许恢复时为 true。</returns>
         private bool CanRestore()
         {
-            return CanPreviewRestore() && _restorePlan != null && _restorePlan.CanRestore;
+            return CanPreviewRestore() && _restorePlan != null && _restorePlan.CanRestore && _restorePlan.Selection != null;
         }
         /// <summary>判断是否允许处理未完成恢复。</summary>
         /// <returns>空闲、档案可用且存在待处理恢复时为 true。</returns>
@@ -508,6 +554,7 @@ namespace BackupSoftwareManagment.ViewModels
         private async void ExecuteVerifyCommand()
         {
             SnapshotHistoryEntry selected = SelectedHistory!;
+            RestoreSelection priorSelection = CreateRestoreSelection(true);
             try
             {
                 BeginTask("正在检查备份完整性……");
@@ -519,6 +566,7 @@ namespace BackupSoftwareManagment.ViewModels
                 selected.Status = result.Success ? "本次完整性检查通过；现场可用性尚未验证。" : "本次完整性检查失败：" + result.Message;
                 History.Insert(index, selected);
                 SelectedHistory = selected;
+                ApplyRestoreSelection(priorSelection);
                 RaisePropertyChanged(nameof(SelectedHistoryInfo));
                 Message = result.Message;
                 if (result.Success)
@@ -581,18 +629,25 @@ namespace BackupSoftwareManagment.ViewModels
             }
         }
 
-        /// <summary>重新校验所选快照并只读计算目标的逐文件恢复差异。</summary>
+        /// <summary>重新校验所选快照，与界面清单一致时只读计算选中范围的恢复差异。</summary>
         private async void ExecutePreviewRestoreCommand()
         {
             SoftwareProfile profile = _profile!;
             SnapshotHistoryEntry history = SelectedHistory!;
+            RestoreSelection selection = CreateRestoreSelection(false);
             try
             {
                 BeginTask("正在校验历史文件并计算恢复范围……");
                 ClearRestorePlan();
                 CancellationToken token = _cancellation!.Token;
                 IProgress<BackupProgress> progress = new Progress<BackupProgress>(OnProgress);
-                RestorePlan plan = await Task.Run(() => _restorePlanner.Prepare(LibraryDirectory, profile, _profiles, history.SnapshotId, token, progress));
+                RestorePlan plan = await Task.Run(() => _restorePlanner.Prepare(LibraryDirectory, profile, _profiles, history.SnapshotId, selection, token, progress));
+                if (plan.Success && !plan.MatchesSnapshot(history.Manifest!))
+                {
+                    Message = "备份清单已发生变化，请重新加载历史并选择恢复范围。";
+                    _logger.WriteLogWarn($"恢复预览时历史清单与界面不一致：{history.SnapshotDirectory}");
+                    return;
+                }
                 _restorePlan = plan;
                 foreach (RestorePlanEntry entry in plan.Entries)
                 {
@@ -624,19 +679,18 @@ namespace BackupSoftwareManagment.ViewModels
             SnapshotHistoryEntry history = SelectedHistory!;
             int replace = 0;
             int add = 0;
-            int remove = 0;
-            int removeDirectories = 0;
+            int createDirectories = 0;
             foreach (RestorePlanEntry entry in plan.Entries)
             {
                 switch (entry.Action)
                 {
                     case RestoreAction.Replace: replace++; break;
                     case RestoreAction.Add: add++; break;
-                    case RestoreAction.Remove: remove++; break;
-                    case RestoreAction.RemoveDirectory: removeDirectories++; break;
+                    case RestoreAction.CreateDirectory: createDirectories++; break;
                 }
             }
-            string question = $"软件：{profile.Name}\n目标：{plan.RootDirectory}\n备份时间（UTC）：{history.CreatedUtc:yyyy-MM-dd HH:mm:ss}\n备份 ID：{history.SnapshotId:N}\n备注：{history.Notes}\n\n覆盖 {replace} 个，补回 {add} 个，移出 {remove} 个文件；移除 {removeDirectories} 个空目录。请先退出被管理软件，并核对生产记录已排除。\n\n确认创建恢复前快照并开始恢复？";
+            string selectionDescription = DescribeRestoreSelection(plan.Selection!);
+            string question = $"软件：{profile.Name}\n目标：{plan.RootDirectory}\n备份时间（UTC）：{history.CreatedUtc:yyyy-MM-dd HH:mm:ss}\n备份 ID：{history.SnapshotId:N}\n备注：{history.Notes}\n\n{selectionDescription}\n\n覆盖 {replace} 个文件，补回 {add} 个文件，创建 {createDirectories} 个缺失目录。备份后新增的文件和目录会保留。请先退出被管理软件，并核对生产记录已排除。\n\n确认创建恢复前快照并开始恢复？";
             if (!_dialogs.Confirm(question, "确认恢复历史备份"))
             {
                 return;
@@ -756,6 +810,226 @@ namespace BackupSoftwareManagment.ViewModels
             Message = PendingRestoreMessage;
         }
 
+        /// <summary>为新选历史重建默认未勾选的文件与目录列表，不读取或更改受管目录。</summary>
+        /// <param name="manifest">有效历史的清单；null 表示清空选择。</param>
+        private void LoadRestoreSelectionItems(SnapshotManifest? manifest)
+        {
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                item.SelectionChanged -= OnRestoreSelectionChanged;
+            }
+            RestoreSelectionItems.Clear();
+            if (manifest != null)
+            {
+                List<RestoreSelectionItemViewModel> items = new List<RestoreSelectionItemViewModel>();
+                foreach (string directory in GetRestoreSelectionDirectories(manifest))
+                {
+                    items.Add(new RestoreSelectionItemViewModel(directory, true, null, null, string.Empty));
+                }
+                foreach (SnapshotFile file in manifest.Files)
+                {
+                    items.Add(new RestoreSelectionItemViewModel(file.RelativePath.Replace('/', '\\'), false, file.Length, file.LastWriteTimeUtc, file.Sha256));
+                }
+                items.Sort(CompareRestoreSelectionItems);
+                foreach (RestoreSelectionItemViewModel item in items)
+                {
+                    item.SelectionChanged += OnRestoreSelectionChanged;
+                    RestoreSelectionItems.Add(item);
+                }
+            }
+            RaisePropertyChanged(nameof(RestoreSelectionSummary));
+        }
+
+        /// <summary>从历史文件与目录构造去重的父目录集合，供选择历史范围的目录节点。</summary>
+        /// <param name="manifest">已校验的历史清单。</param>
+        /// <returns>包含根目录、已备份目录和历史文件所需父目录的集合。</returns>
+        private static HashSet<string> GetRestoreSelectionDirectories(SnapshotManifest manifest)
+        {
+            HashSet<string> directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "." };
+            foreach (string directory in manifest.Directories)
+            {
+                string normalized = directory.Replace('/', '\\');
+                directories.Add(normalized);
+                AddRestoreSelectionParents(normalized, directories);
+            }
+            foreach (SnapshotFile file in manifest.Files)
+            {
+                AddRestoreSelectionParents(file.RelativePath.Replace('/', '\\'), directories);
+            }
+            return directories;
+        }
+
+        /// <summary>将历史路径的父目录加入界面集合，不访问目标文件系统。</summary>
+        /// <param name="path">历史相对文件或目录路径。</param>
+        /// <param name="directories">用于去重的目录集合。</param>
+        private static void AddRestoreSelectionParents(string path, HashSet<string> directories)
+        {
+            string? parent = Path.GetDirectoryName(path);
+            while (!string.IsNullOrEmpty(parent))
+            {
+                directories.Add(parent);
+                parent = Path.GetDirectoryName(parent);
+            }
+        }
+
+        /// <summary>按路径排列历史条目，使目录及其文件靠近显示。</summary>
+        /// <param name="first">第一个历史条目。</param>
+        /// <param name="second">第二个历史条目。</param>
+        /// <returns>按 Windows 路径规则排序的比较结果。</returns>
+        private static int CompareRestoreSelectionItems(RestoreSelectionItemViewModel first, RestoreSelectionItemViewModel second)
+        {
+            return StringComparer.OrdinalIgnoreCase.Compare(first.RelativePath, second.RelativePath);
+        }
+
+        /// <summary>响应用户更改勾选，重新计算目录覆盖并使旧预览失效。</summary>
+        /// <param name="sender">发生变化的历史条目。</param>
+        /// <param name="e">选择变化通知。</param>
+        private void OnRestoreSelectionChanged(object? sender, EventArgs e)
+        {
+            if (!_updatingRestoreSelection)
+            {
+                UpdateRestoreSelection();
+            }
+        }
+
+        /// <summary>依据显式目录勾选刷新子项显示，清除旧恢复计划并刷新命令。</summary>
+        private void UpdateRestoreSelection()
+        {
+            List<string> directories = new List<string>();
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                if (item.IsDirectory && item.IsExplicitlySelected)
+                {
+                    directories.Add(item.RelativePath);
+                }
+            }
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                bool covered = false;
+                foreach (string directory in directories)
+                {
+                    if (!string.Equals(item.RelativePath, directory, StringComparison.OrdinalIgnoreCase) && (directory == "." || item.RelativePath.StartsWith(directory + "\\", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        covered = true;
+                        break;
+                    }
+                }
+                item.SetCoveredByDirectory(covered);
+            }
+            ClearRestorePlan();
+            RaisePropertyChanged(nameof(RestoreSelectionSummary));
+            RefreshCommands();
+        }
+
+        /// <summary>判断当前是否存在用户明确勾选的文件或目录。</summary>
+        /// <returns>至少有一个不被父目录覆盖的显式勾选时为 true。</returns>
+        private bool HasRestoreSelection()
+        {
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                if (item.IsExplicitlySelected && !item.IsCoveredByDirectory)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>构造独立的用户勾选副本，供恢复预览或清单刷新后恢复界面选择。</summary>
+        /// <param name="includeCovered">true 时也包含先前明确勾选、目前被父目录覆盖的子项。</param>
+        /// <returns>新的恢复选择；仅恢复备份中已有的文件和目录，保留新增内容。</returns>
+        private RestoreSelection CreateRestoreSelection(bool includeCovered)
+        {
+            RestoreSelection selection = new RestoreSelection { RemoveExtras = false, IgnoreExtraItems = true };
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                if (!item.IsExplicitlySelected || !includeCovered && item.IsCoveredByDirectory)
+                {
+                    continue;
+                }
+                if (item.IsDirectory)
+                {
+                    selection.Directories.Add(item.RelativePath);
+                }
+                else
+                {
+                    selection.Files.Add(item.RelativePath);
+                }
+            }
+            return selection;
+        }
+
+        /// <summary>同一历史的状态刷新后恢复显式勾选，不恢复已经失效的恢复预览。</summary>
+        /// <param name="selection">刷新前独立保存的勾选。</param>
+        private void ApplyRestoreSelection(RestoreSelection selection)
+        {
+            HashSet<string> files = new HashSet<string>(selection.Files, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> directories = new HashSet<string>(selection.Directories, StringComparer.OrdinalIgnoreCase);
+            _updatingRestoreSelection = true;
+            try
+            {
+                foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+                {
+                    item.SetCoveredByDirectory(false);
+                    item.IsChecked = item.IsDirectory ? directories.Contains(item.RelativePath) : files.Contains(item.RelativePath);
+                }
+            }
+            finally
+            {
+                _updatingRestoreSelection = false;
+            }
+            UpdateRestoreSelection();
+        }
+
+        /// <summary>显式选择全部历史条目，备份后新增的内容仍保留。</summary>
+        private void ExecuteSelectAllRestoreItemsCommand()
+        {
+            _updatingRestoreSelection = true;
+            try
+            {
+                foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+                {
+                    item.SetCoveredByDirectory(false);
+                    item.IsChecked = true;
+                }
+            }
+            finally
+            {
+                _updatingRestoreSelection = false;
+            }
+            UpdateRestoreSelection();
+        }
+
+        /// <summary>清除全部显式勾选，并使之前的恢复预览失效。</summary>
+        private void ExecuteClearRestoreSelectionCommand()
+        {
+            foreach (RestoreSelectionItemViewModel item in RestoreSelectionItems)
+            {
+                item.ClearSelection();
+            }
+            UpdateRestoreSelection();
+        }
+
+        /// <summary>生成确认框中的范围说明，限制显示长度并指明其余条目需返回界面核对。</summary>
+        /// <param name="selection">恢复计划中已冻结的选择。</param>
+        /// <returns>所选目录和文件的数量及部分相对路径。</returns>
+        private static string DescribeRestoreSelection(RestoreSelection selection)
+        {
+            List<string> paths = new List<string>();
+            foreach (string directory in selection.Directories)
+            {
+                paths.Add("目录：" + (directory == "." ? "软件根目录（整个备份范围）" : directory));
+            }
+            foreach (string file in selection.Files)
+            {
+                paths.Add("文件：" + file);
+            }
+            int shown = Math.Min(paths.Count, 10);
+            string visible = string.Join("\n", paths.GetRange(0, shown));
+            string remainder = paths.Count > shown ? $"\n其余 {paths.Count - shown} 项请在历史文件页核对。" : string.Empty;
+            return $"恢复范围：整目录 {selection.Directories.Count} 个，单独文件 {selection.Files.Count} 个\n{visible}{remainder}";
+        }
+
         /// <summary>清除与先前档案、历史或目标状态相关的过期恢复计划。</summary>
         private void ClearRestorePlan()
         {
@@ -844,6 +1118,8 @@ namespace BackupSoftwareManagment.ViewModels
             _UndoRestoreCommand?.RaiseCanExecuteChanged();
             _RefreshPendingCommand?.RaiseCanExecuteChanged();
             _OpenHistoryFilesCommand?.RaiseCanExecuteChanged();
+            _SelectAllRestoreItemsCommand?.RaiseCanExecuteChanged();
+            _ClearRestoreSelectionCommand?.RaiseCanExecuteChanged();
         }
     }
 }

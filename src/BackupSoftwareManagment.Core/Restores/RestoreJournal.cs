@@ -25,6 +25,7 @@ namespace BackupSoftwareManagment.Core.Restores
         [JsonRequired] public DateTime CreatedUtc { get; set; }
         [JsonRequired] public RestoreJournalStatus Status { get; set; }
         [JsonRequired] public List<RestoreJournalEntry> Entries { get; set; } = new List<RestoreJournalEntry>();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public RestoreSelection? Selection { get; set; }
     }
 
     /// <summary>一个目标路径的原状态、预期状态和已经持久化的操作意图。</summary>
@@ -45,6 +46,7 @@ namespace BackupSoftwareManagment.Core.Restores
         [JsonRequired] public ulong TemporaryFileIndex { get; set; }
         [JsonRequired] public bool Intent { get; set; }
         [JsonRequired] public bool Applied { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool RetainedForExtraItems { get; set; }
     }
 
     /// <summary>工具数据目录中的待处理事务指针。</summary>
@@ -71,7 +73,7 @@ namespace BackupSoftwareManagment.Core.Restores
                 return null;
             }
             RestoreJournal? journal = JsonSerializer.Deserialize<RestoreJournal>(File.ReadAllBytes(path), Options);
-            if (journal == null || journal.FormatVersion != 1 || journal.OperationId == Guid.Empty || journal.SnapshotId == Guid.Empty || !IsHash(journal.SnapshotFingerprint) || !IsHash(journal.ProfileFingerprint) || journal.Profile == null || journal.Profile.Id == Guid.Empty || journal.Entries == null || !Path.IsPathFullyQualified(journal.LibraryDirectory) || !Path.IsPathFullyQualified(journal.RootDirectory) || !Enum.IsDefined(journal.Status))
+            if (journal == null || !ValidFormat(journal) || journal.OperationId == Guid.Empty || journal.SnapshotId == Guid.Empty || !IsHash(journal.SnapshotFingerprint) || !IsHash(journal.ProfileFingerprint) || journal.Profile == null || journal.Profile.Id == Guid.Empty || journal.Entries == null || !Path.IsPathFullyQualified(journal.LibraryDirectory) || !Path.IsPathFullyQualified(journal.RootDirectory) || !Enum.IsDefined(journal.Status))
             {
                 return null;
             }
@@ -79,6 +81,11 @@ namespace BackupSoftwareManagment.Core.Restores
             foreach (RestoreJournalEntry entry in journal.Entries)
             {
                 if (entry == null || !SnapshotPaths.TryNormalizeRelative(entry.RelativePath, false, out string normalized) || normalized != entry.RelativePath || !paths.Add(normalized) || !Enum.IsDefined(entry.Kind) || !Enum.IsDefined(entry.Action) || entry.BeforeLength < 0 || entry.AfterLength < 0 || entry.Kind == RestoreEntryKind.File && string.Equals(Path.GetExtension(normalized), ".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+                bool reverting = journal.Status == RestoreJournalStatus.RollingBack || journal.Status == RestoreJournalStatus.RolledBack || journal.Status == RestoreJournalStatus.Undoing || journal.Status == RestoreJournalStatus.Undone;
+                if (entry.RetainedForExtraItems && (journal.FormatVersion != 3 || !reverting || entry.Kind != RestoreEntryKind.Directory || entry.Action != RestoreAction.CreateDirectory || !entry.Intent))
                 {
                     return null;
                 }
@@ -96,6 +103,57 @@ namespace BackupSoftwareManagment.Core.Restores
                 }
             }
             return journal;
+        }
+
+        /// <summary>根据格式版本核对选择策略，保留旧事务处理新增文件的原有语义。</summary>
+        /// <param name="journal">刚反序列化的恢复事务。</param>
+        /// <returns>旧版范围或新版保留新增文件策略完整有效时为 true。</returns>
+        private static bool ValidFormat(RestoreJournal journal)
+        {
+            if (journal.FormatVersion == 1)
+            {
+                return journal.Selection == null;
+            }
+            if (!ValidSelection(journal.Selection))
+            {
+                return false;
+            }
+            if (journal.FormatVersion == 2)
+            {
+                return !journal.Selection!.IgnoreExtraItems;
+            }
+            if (journal.FormatVersion == 3)
+            {
+                return journal.Selection!.IgnoreExtraItems && !journal.Selection.RemoveExtras;
+            }
+            return false;
+        }
+
+        /// <summary>检查新版事务的选区结构、相对路径及重复项；历史归属另由事务服务校验。</summary>
+        /// <param name="selection">反序列化的恢复选区。</param>
+        /// <returns>选区非空且文件和目录均为规范相对路径时返回 true。</returns>
+        private static bool ValidSelection(RestoreSelection? selection)
+        {
+            if (selection == null || selection.Files == null || selection.Directories == null || selection.Files.Count + selection.Directories.Count == 0)
+            {
+                return false;
+            }
+            HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in selection.Files)
+            {
+                if (!SnapshotPaths.TryNormalizeRelative(path, false, out string normalized) || normalized != path || string.Equals(Path.GetExtension(normalized), ".exe", StringComparison.OrdinalIgnoreCase) || !paths.Add(normalized))
+                {
+                    return false;
+                }
+            }
+            foreach (string path in selection.Directories)
+            {
+                if (!SnapshotPaths.TryNormalizeRelative(path, true, out string normalized) || normalized != path || !paths.Add(normalized))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>检查文件动作及两侧哈希组合，拒绝伪造或不完整的原始状态。</summary>

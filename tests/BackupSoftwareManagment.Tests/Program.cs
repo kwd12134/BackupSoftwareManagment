@@ -20,7 +20,7 @@ namespace BackupSoftwareManagment.Tests
                 return HoldTestProcess();
             }
 
-            if (args.Length == 7 && args[0] == "--restore-crash-worker")
+            if ((args.Length == 7 || args.Length == 8) && args[0] == "--restore-crash-worker")
             {
                 return RestoreRegressionTests.RunCrashWorker(args);
             }

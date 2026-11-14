@@ -311,7 +311,7 @@ namespace BackupSoftwareManagment.Tests
         /// <summary>在本轮 GUID 内创建测试 junction，不建立全局 SUBST 或更改卷设置。</summary>
         /// <param name="junction">本次尚不存在的链接路径。</param>
         /// <param name="target">本轮已经存在的独立目标目录。</param>
-        private static void CreateTestJunction(string junction, string target)
+        internal static void CreateTestJunction(string junction, string target)
         {
             string command = "New-Item -ItemType Junction -Path '" + junction.Replace("'", "''") + "' -Target '" + target.Replace("'", "''") + "' -ErrorAction Stop | Out-Null";
             ProcessStartInfo start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardError = true };

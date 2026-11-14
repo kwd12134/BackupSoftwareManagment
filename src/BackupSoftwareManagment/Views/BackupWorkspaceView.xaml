@@ -5,160 +5,185 @@
   <UserControl.Resources>
     <infrastructure:BackupEntryLabelConverter x:Key="EntryLabel" />
   </UserControl.Resources>
-  <Grid Margin="16">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="*" />
-      <RowDefinition Height="Auto" />
-    </Grid.RowDefinitions>
-    <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
-      <TextBox Text="{Binding LibraryDirectory, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource InputTextBoxStyle}" ToolTip="{Binding LibraryDirectory}" />
-      <Button Grid.Column="1" Margin="8,0,0,0" Content="选择备份库…" Command="{Binding ChooseLibraryCommand}" Style="{StaticResource ActionButtonStyle}" />
-      <Button Grid.Column="2" Margin="8,0,0,0" Content="重载设置" Command="{Binding ReloadLibraryCommand}" Style="{StaticResource ActionButtonStyle}" />
-    </Grid>
-    <StackPanel Grid.Row="1" Margin="0,8,0,10">
-      <TextBlock Text="预览会读取文件并计算校验值。请核对生产记录已排除；完整性通过不代表现场验证可用。" Style="{StaticResource SecondaryTextStyle}" />
-      <TextBlock Margin="0,4,0,0" Text="{Binding PendingRestoreMessage}" TextWrapping="Wrap" />
-    </StackPanel>
-    <Grid Grid.Row="2" Margin="0,0,0,12">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
-      <StackPanel>
-        <TextBlock Text="本次备份备注（可选）" Margin="0,0,0,5" />
-        <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanChangeContext}" Style="{StaticResource InputTextBoxStyle}" />
+  <ScrollViewer x:Name="WorkspaceScrollViewer" Padding="16" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <Grid MinHeight="720" Height="{Binding ViewportHeight, ElementName=WorkspaceScrollViewer}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox Text="{Binding LibraryDirectory, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource InputTextBoxStyle}" ToolTip="{Binding LibraryDirectory}" />
+        <Button Grid.Column="1" Margin="8,0,0,0" Content="选择备份库…" Command="{Binding ChooseLibraryCommand}" Style="{StaticResource ActionButtonStyle}" />
+        <Button Grid.Column="2" Margin="8,0,0,0" Content="重载设置" Command="{Binding ReloadLibraryCommand}" Style="{StaticResource ActionButtonStyle}" />
+      </Grid>
+      <StackPanel Grid.Row="1" Margin="0,8,0,10">
+        <TextBlock Text="预览会读取文件并计算校验值。请核对生产记录已排除；完整性通过不代表现场验证可用。" Style="{StaticResource SecondaryTextStyle}" />
+        <TextBlock Margin="0,4,0,0" Text="{Binding PendingRestoreMessage}" TextWrapping="Wrap" />
       </StackPanel>
-      <WrapPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Bottom">
-        <Button Content="预览范围" Command="{Binding PreviewCommand}" Style="{StaticResource ActionButtonStyle}" />
-        <Button Margin="8,0,0,0" Content="创建备份" Command="{Binding CreateBackupCommand}" Style="{StaticResource PrimaryButtonStyle}" />
-        <Button Margin="8,0,0,0" Content="取消任务" Command="{Binding CancelCommand}" Style="{StaticResource ActionButtonStyle}" />
-      </WrapPanel>
+      <Grid Grid.Row="2" Margin="0,0,0,12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="本次备份备注（可选）" Margin="0,0,0,5" />
+          <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanChangeContext}" Style="{StaticResource InputTextBoxStyle}" />
+        </StackPanel>
+        <WrapPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Bottom">
+          <Button Content="预览范围" Command="{Binding PreviewCommand}" Style="{StaticResource ActionButtonStyle}" />
+          <Button Margin="8,0,0,0" Content="创建备份" Command="{Binding CreateBackupCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+          <Button Margin="8,0,0,0" Content="取消任务" Command="{Binding CancelCommand}" Style="{StaticResource ActionButtonStyle}" />
+        </WrapPanel>
+      </Grid>
+      <Border Grid.Row="3" Margin="0,0,0,10" Padding="10,7" Background="{StaticResource AccentLightBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="3">
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Text="当前选中的备份" />
+          <TextBlock Margin="0,3,0,0" Text="{Binding SelectedHistoryIdentity}" TextWrapping="Wrap" />
+          <TextBlock Margin="0,3,0,0" Text="{Binding SelectedHistoryInfo}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedHistoryInfo}" />
+        </StackPanel>
+      </Border>
+      <TabControl Grid.Row="4">
+        <TabItem Header="实际范围预览">
+          <DataGrid Margin="0,8,0,0" ItemsSource="{Binding PreviewEntries}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="状态" Width="70" Binding="{Binding Disposition, Converter={StaticResource EntryLabel}}" />
+              <DataGridTextColumn Header="类型" Width="55" Binding="{Binding Kind, Converter={StaticResource EntryLabel}}" />
+              <DataGridTextColumn Header="相对路径" Width="2*" Binding="{Binding RelativePath}" />
+              <DataGridTextColumn Header="字节" Width="90" Binding="{Binding Length}" />
+              <DataGridTextColumn Header="说明" Width="2*" Binding="{Binding Reason}" />
+            </DataGrid.Columns>
+          </DataGrid>
+        </TabItem>
+        <TabItem Header="历史文件">
+          <Grid Margin="0,8,0,0">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <WrapPanel Margin="0,0,0,8">
+              <Button Content="全选历史内容" Command="{Binding SelectAllRestoreItemsCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="清空勾选" Command="{Binding ClearRestoreSelectionCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="校验并打开文件夹" Command="{Binding OpenHistoryFilesCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </WrapPanel>
+            <StackPanel Grid.Row="1" Margin="0,0,0,8">
+              <TextBlock Text="{Binding RestoreSelectionSummary}" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" />
+              <TextBlock Margin="0,4,0,0" Text="请勾选需要恢复的目录或文件。勾选目录只恢复其中备份时已有的内容，备份后新增的文件和目录会保留；取消目录勾选后可逐项选择。" TextWrapping="Wrap" />
+              <TextBlock Margin="0,4,0,0" Text="清单显示不代表文件已校验；请勿修改打开的备份文件。" TextWrapping="Wrap" />
+            </StackPanel>
+            <DataGrid Grid.Row="2" ItemsSource="{Binding RestoreSelectionItems}" IsEnabled="{Binding CanChangeContext}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
+              <DataGrid.Columns>
+                <DataGridTemplateColumn Header="恢复" Width="55">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanSelect}" />
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="类型" Width="60" Binding="{Binding KindLabel}" />
+                <DataGridTextColumn Header="相对路径" Width="2*" MinWidth="220" Binding="{Binding DisplayPath}">
+                  <DataGridTextColumn.ElementStyle>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="ToolTip" Value="{Binding DisplayPath}" />
+                    </Style>
+                  </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="选择说明" Width="200" Binding="{Binding SelectionLabel}" />
+                <DataGridTextColumn Header="字节" Width="100" Binding="{Binding Length}" />
+                <DataGridTextColumn Header="修改时间（UTC）" Width="165" Binding="{Binding LastWriteTimeUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
+                <DataGridTextColumn Header="SHA-256" Width="2*" MinWidth="220" Binding="{Binding Sha256}" />
+              </DataGrid.Columns>
+            </DataGrid>
+          </Grid>
+        </TabItem>
+        <TabItem Header="备份历史">
+          <Grid Margin="0,8,0,0">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+              <RowDefinition Height="140" />
+            </Grid.RowDefinitions>
+            <WrapPanel Margin="0,0,0,8">
+              <Button Content="加载历史" Command="{Binding LoadHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="检查完整性" Command="{Binding VerifyCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" Text="加载后默认选中第一条；点击其他行可切换。" />
+            </WrapPanel>
+            <DataGrid Grid.Row="1" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory}" IsEnabled="{Binding CanChangeContext}" SelectionMode="Single" SelectionUnit="FullRow" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column">
+              <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                  <Style.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+                      <Setter Property="Foreground" Value="White" />
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.RowStyle>
+              <DataGrid.CellStyle>
+                <Style TargetType="DataGridCell">
+                  <Style.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+                      <Setter Property="Foreground" Value="White" />
+                      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.CellStyle>
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="创建时间（UTC）" Width="160" Binding="{Binding CreatedUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
+                <DataGridTextColumn Header="文件数" Width="60" Binding="{Binding FileCount}" />
+                <DataGridTextColumn Header="字节" Width="90" Binding="{Binding TotalBytes}" />
+                <DataGridTextColumn Header="状态" Width="*" Binding="{Binding Status}" />
+                <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Notes}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBox Grid.Row="2" Margin="0,8,0,0" Text="{Binding HistoryDetails, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Style="{StaticResource InputTextBoxStyle}" />
+          </Grid>
+        </TabItem>
+        <TabItem Header="恢复预览与处理">
+          <Grid Margin="0,8,0,0">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <StackPanel>
+              <TextBlock Text="{Binding PendingRestoreMessage}" TextWrapping="Wrap" />
+              <TextBlock Margin="0,4,0,0" Text="{Binding RestoreSelectionSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Margin="0,4,0,0" Text="请先在历史文件中勾选恢复范围，再生成预览。生产记录必须事先排除；整个文件恢复不会区分文件内的生产字段。" TextWrapping="Wrap" />
+            </StackPanel>
+            <WrapPanel Grid.Row="1" Margin="0,8,0,8">
+              <Button Content="生成恢复预览" Command="{Binding PreviewRestoreCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="恢复所选历史" Command="{Binding RestoreCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="撤销最近恢复" Command="{Binding UndoRestoreCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="还原未完成操作" Command="{Binding RollbackPendingCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="重新检查状态" Command="{Binding RefreshPendingCommand}" Style="{StaticResource ActionButtonStyle}" />
+            </WrapPanel>
+            <DataGrid Grid.Row="2" ItemsSource="{Binding RestoreEntries}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="操作" Width="80" Binding="{Binding Action, Converter={StaticResource EntryLabel}}" />
+                <DataGridTextColumn Header="类型" Width="60" Binding="{Binding Kind, Converter={StaticResource EntryLabel}}" />
+                <DataGridTextColumn Header="相对路径" Width="2*" Binding="{Binding RelativePath}" />
+                <DataGridTextColumn Header="当前字节" Width="100" Binding="{Binding BeforeLength}" />
+                <DataGridTextColumn Header="备份字节" Width="100" Binding="{Binding AfterLength}" />
+              </DataGrid.Columns>
+            </DataGrid>
+          </Grid>
+        </TabItem>
+      </TabControl>
+      <Border Grid.Row="5" Margin="0,12,0,0" Padding="10" Background="{StaticResource AccentLightBrush}">
+        <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Foreground="{StaticResource AccentBrush}" />
+      </Border>
     </Grid>
-    <Border Grid.Row="3" Margin="0,0,0,10" Padding="10,7" Background="{StaticResource AccentLightBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1" CornerRadius="3">
-      <StackPanel>
-        <TextBlock FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Text="当前选中的备份" />
-        <TextBlock Margin="0,3,0,0" Text="{Binding SelectedHistoryIdentity}" TextWrapping="Wrap" />
-        <TextBlock Margin="0,3,0,0" Text="{Binding SelectedHistoryInfo}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedHistoryInfo}" />
-      </StackPanel>
-    </Border>
-    <TabControl Grid.Row="4">
-      <TabItem Header="实际范围预览">
-        <DataGrid Margin="0,8,0,0" ItemsSource="{Binding PreviewEntries}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
-          <DataGrid.Columns>
-            <DataGridTextColumn Header="状态" Width="70" Binding="{Binding Disposition, Converter={StaticResource EntryLabel}}" />
-            <DataGridTextColumn Header="类型" Width="55" Binding="{Binding Kind, Converter={StaticResource EntryLabel}}" />
-            <DataGridTextColumn Header="相对路径" Width="2*" Binding="{Binding RelativePath}" />
-            <DataGridTextColumn Header="字节" Width="90" Binding="{Binding Length}" />
-            <DataGridTextColumn Header="说明" Width="2*" Binding="{Binding Reason}" />
-          </DataGrid.Columns>
-        </DataGrid>
-      </TabItem>
-      <TabItem Header="历史文件">
-        <Grid Margin="0,8,0,0">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-          </Grid.RowDefinitions>
-          <WrapPanel Margin="0,0,0,8">
-            <Button Content="校验并打开文件夹" Command="{Binding OpenHistoryFilesCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Text="先选择备份历史；请勿修改打开的备份文件。清单显示不代表文件已校验。" TextWrapping="Wrap" />
-          </WrapPanel>
-          <DataGrid Grid.Row="1" ItemsSource="{Binding SelectedHistory.Manifest.Files}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="相对路径" Width="2*" Binding="{Binding RelativePath}" />
-              <DataGridTextColumn Header="字节" Width="100" Binding="{Binding Length}" />
-              <DataGridTextColumn Header="修改时间（UTC）" Width="165" Binding="{Binding LastWriteTimeUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
-              <DataGridTextColumn Header="SHA-256" Width="2*" Binding="{Binding Sha256}" />
-            </DataGrid.Columns>
-          </DataGrid>
-        </Grid>
-      </TabItem>
-      <TabItem Header="备份历史">
-        <Grid Margin="0,8,0,0">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="140" />
-          </Grid.RowDefinitions>
-          <WrapPanel Margin="0,0,0,8">
-            <Button Content="加载历史" Command="{Binding LoadHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <Button Margin="8,0,0,0" Content="检查完整性" Command="{Binding VerifyCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" Text="加载后默认选中第一条；点击其他行可切换。" />
-          </WrapPanel>
-          <DataGrid Grid.Row="1" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory}" IsEnabled="{Binding CanChangeContext}" SelectionMode="Single" SelectionUnit="FullRow" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column">
-            <DataGrid.RowStyle>
-              <Style TargetType="DataGridRow">
-                <Style.Triggers>
-                  <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{StaticResource AccentBrush}" />
-                    <Setter Property="Foreground" Value="White" />
-                  </Trigger>
-                </Style.Triggers>
-              </Style>
-            </DataGrid.RowStyle>
-            <DataGrid.CellStyle>
-              <Style TargetType="DataGridCell">
-                <Style.Triggers>
-                  <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{StaticResource AccentBrush}" />
-                    <Setter Property="Foreground" Value="White" />
-                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                  </Trigger>
-                </Style.Triggers>
-              </Style>
-            </DataGrid.CellStyle>
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="创建时间（UTC）" Width="160" Binding="{Binding CreatedUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" />
-              <DataGridTextColumn Header="文件数" Width="60" Binding="{Binding FileCount}" />
-              <DataGridTextColumn Header="字节" Width="90" Binding="{Binding TotalBytes}" />
-              <DataGridTextColumn Header="状态" Width="*" Binding="{Binding Status}" />
-              <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Notes}" />
-            </DataGrid.Columns>
-          </DataGrid>
-          <TextBox Grid.Row="2" Margin="0,8,0,0" Text="{Binding HistoryDetails, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Style="{StaticResource InputTextBoxStyle}" />
-        </Grid>
-      </TabItem>
-      <TabItem Header="恢复预览与处理">
-        <Grid Margin="0,8,0,0">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-          </Grid.RowDefinitions>
-          <StackPanel>
-            <TextBlock Text="{Binding PendingRestoreMessage}" TextWrapping="Wrap" />
-            <TextBlock Margin="0,4,0,0" Text="请先在备份历史中选择记录，再生成预览。生产记录必须事先排除；整个文件恢复不会区分文件内的生产字段。" TextWrapping="Wrap" />
-          </StackPanel>
-          <WrapPanel Grid.Row="1" Margin="0,8,0,8">
-            <Button Content="生成恢复预览" Command="{Binding PreviewRestoreCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <Button Margin="8,0,0,0" Content="恢复所选历史" Command="{Binding RestoreCommand}" Style="{StaticResource PrimaryButtonStyle}" />
-            <Button Margin="8,0,0,0" Content="撤销最近恢复" Command="{Binding UndoRestoreCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <Button Margin="8,0,0,0" Content="还原未完成操作" Command="{Binding RollbackPendingCommand}" Style="{StaticResource ActionButtonStyle}" />
-            <Button Margin="8,0,0,0" Content="重新检查状态" Command="{Binding RefreshPendingCommand}" Style="{StaticResource ActionButtonStyle}" />
-          </WrapPanel>
-          <DataGrid Grid.Row="2" ItemsSource="{Binding RestoreEntries}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column" EnableRowVirtualization="True">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="操作" Width="80" Binding="{Binding Action, Converter={StaticResource EntryLabel}}" />
-              <DataGridTextColumn Header="类型" Width="60" Binding="{Binding Kind, Converter={StaticResource EntryLabel}}" />
-              <DataGridTextColumn Header="相对路径" Width="2*" Binding="{Binding RelativePath}" />
-              <DataGridTextColumn Header="当前字节" Width="100" Binding="{Binding BeforeLength}" />
-              <DataGridTextColumn Header="备份字节" Width="100" Binding="{Binding AfterLength}" />
-            </DataGrid.Columns>
-          </DataGrid>
-        </Grid>
-      </TabItem>
-    </TabControl>
-    <Border Grid.Row="5" Margin="0,12,0,0" Padding="10" Background="{StaticResource AccentLightBrush}">
-      <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Foreground="{StaticResource AccentBrush}" />
-    </Border>
-  </Grid>
+  </ScrollViewer>
 </UserControl>

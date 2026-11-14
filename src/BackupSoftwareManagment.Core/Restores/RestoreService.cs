@@ -64,7 +64,12 @@ namespace BackupSoftwareManagment.Core.Restores
                 {
                     return Failed(validation.Message);
                 }
-                RestorePlan current = _planner.Prepare(library, profile, profiles, plan.SnapshotId, cancellationToken, progress);
+                if (plan.Selection != null && (plan.Selection.Files == null || plan.Selection.Directories == null))
+                {
+                    return Failed("恢复选区无效，请重新选择并预览。");
+                }
+                RestoreSelection? selection = plan.Selection?.Clone();
+                RestorePlan current = PrepareSelection(library, profile, profiles, plan.SnapshotId, selection, cancellationToken, progress);
                 if (!plan.IsEquivalentTo(current) || profile.Id != current.ProfileId)
                 {
                     return Failed(current.Success ? "恢复预览已经变化，请重新预览并确认。" : current.Message);
@@ -90,7 +95,7 @@ namespace BackupSoftwareManagment.Core.Restores
                     RestoreJournalStorage.WritePointer(PointerPath, new PendingRestorePointer { LibraryDirectory = library, OperationId = journal.OperationId });
                     pointerWritten = true;
                     SaveBeforeImages(journal, directory, cancellationToken, progress);
-                    RestorePlan after = _planner.Prepare(library, profile, profiles, plan.SnapshotId, cancellationToken, progress);
+                    RestorePlan after = PrepareSelection(library, profile, profiles, journal.SnapshotId, journal.Selection, cancellationToken, progress);
                     if (!current.IsEquivalentTo(after))
                     {
                         throw new InvalidOperationException("准备恢复前快照时目标或历史内容发生变化，未开始恢复。");
@@ -101,7 +106,7 @@ namespace BackupSoftwareManagment.Core.Restores
                     RestoreJournalStorage.Write(directory, journal);
                     Apply(journal, directory, current.SnapshotDirectory, cancellationToken, progress);
                     VerifyAfter(journal);
-                    RestorePlan finalPlan = _planner.Prepare(library, profile, profiles, plan.SnapshotId, cancellationToken, progress);
+                    RestorePlan finalPlan = PrepareSelection(library, profile, profiles, journal.SnapshotId, journal.Selection, cancellationToken, progress);
                     RequireRestoredScope(finalPlan);
                     RequireFingerprints(journal, finalPlan);
                     journal.Status = RestoreJournalStatus.Completed;
@@ -253,7 +258,7 @@ namespace BackupSoftwareManagment.Core.Restores
                     Require(_snapshots.InspectAssociatedProgram(latest.Profile, cancellationToken, out _, out _));
                     VerifyBeforeImages(latest, latestDirectory);
                     VerifyAfter(latest);
-                    RestorePlan current = _planner.Prepare(library, profile, profiles, latest.SnapshotId, cancellationToken, progress);
+                    RestorePlan current = PrepareSelection(library, profile, profiles, latest.SnapshotId, latest.Selection, cancellationToken, progress);
                     RequireRestoredScope(current);
                     RequireFingerprints(latest, current);
                     cancellationToken.ThrowIfCancellationRequested();
@@ -273,7 +278,25 @@ namespace BackupSoftwareManagment.Core.Restores
         /// <summary>获取待处理指针的固定文件路径。</summary>
         private string PointerPath => Path.Combine(_gate.DataDirectory, "restore-pending.json");
 
-        /// <summary>从已重新检查的计划冻结本次需修改的路径和完整原状态。</summary>
+        /// <summary>按事务冻结的选区重新规划；旧事务没有选区时维持原有整套范围。</summary>
+        /// <param name="library">已选择的备份库。</param>
+        /// <param name="profile">当前档案或事务中的冻结档案。</param>
+        /// <param name="profiles">用于验证隔离和档案一致性的完整集合。</param>
+        /// <param name="snapshotId">需要规划的历史快照。</param>
+        /// <param name="selection">新版事务的选区；null 表示旧版整套范围。</param>
+        /// <param name="token">取消当前只读规划的请求。</param>
+        /// <param name="progress">可选的扫描进度。</param>
+        /// <returns>当前文件状态下的独立计划或明确失败。</returns>
+        private RestorePlan PrepareSelection(string library, SoftwareProfile profile, IReadOnlyList<SoftwareProfile> profiles, Guid snapshotId, RestoreSelection? selection, CancellationToken token, IProgress<BackupProgress>? progress = null)
+        {
+            if (selection == null)
+            {
+                return _planner.Prepare(library, profile, profiles, snapshotId, token, progress);
+            }
+            return _planner.Prepare(library, profile, profiles, snapshotId, selection, token, progress);
+        }
+
+        /// <summary>按范围和额外文件策略区分事务格式，冻结本次计划与完整原状态。</summary>
         /// <param name="library">已规范化的库。</param>
         /// <param name="profile">当前档案。</param>
         /// <param name="plan">复核通过的预览。</param>
@@ -281,7 +304,8 @@ namespace BackupSoftwareManagment.Core.Restores
         private static RestoreJournal CreateJournal(string library, SoftwareProfile profile, RestorePlan plan)
         {
             SoftwareProfile frozen = JsonSerializer.Deserialize<SoftwareProfile>(JsonSerializer.SerializeToUtf8Bytes(profile))!;
-            RestoreJournal journal = new RestoreJournal { OperationId = Guid.NewGuid(), SnapshotId = plan.SnapshotId, SnapshotFingerprint = plan.SnapshotFingerprint, ProfileFingerprint = plan.ProfileFingerprint, LibraryDirectory = library, RootDirectory = plan.RootDirectory, Profile = frozen, CreatedUtc = DateTime.UtcNow, Status = RestoreJournalStatus.Preparing };
+            int formatVersion = plan.Selection == null ? 1 : plan.Selection.IgnoreExtraItems ? 3 : 2;
+            RestoreJournal journal = new RestoreJournal { FormatVersion = formatVersion, OperationId = Guid.NewGuid(), SnapshotId = plan.SnapshotId, SnapshotFingerprint = plan.SnapshotFingerprint, ProfileFingerprint = plan.ProfileFingerprint, LibraryDirectory = library, RootDirectory = plan.RootDirectory, Profile = frozen, CreatedUtc = DateTime.UtcNow, Status = RestoreJournalStatus.Preparing, Selection = plan.Selection?.Clone() };
             foreach (RestorePlanEntry entry in plan.Entries)
             {
                 if (entry.RelativePath == ".")
@@ -404,7 +428,7 @@ namespace BackupSoftwareManagment.Core.Restores
             }
         }
 
-        /// <summary>按实际原值和目标值判断每一项，从后向前还原；不覆盖不属于本次事务的外部变化。</summary>
+        /// <summary>按实际原值和目标值从后向前还原；新版保留策略下保留包含新增内容的必要父目录并在结果中说明。</summary>
         /// <param name="journal">有恢复前镜像的事务。</param>
         /// <param name="directory">事务目录。</param>
         /// <param name="profiles">用于重新扫描和核对的完整档案集合。</param>
@@ -429,6 +453,11 @@ namespace BackupSoftwareManagment.Core.Restores
                     if (MatchesState(journal.RootDirectory, entry, false))
                     {
                         entry.Applied = false;
+                        if (entry.RetainedForExtraItems)
+                        {
+                            entry.RetainedForExtraItems = false;
+                            RestoreJournalStorage.Write(directory, journal);
+                        }
                         continue;
                     }
                     if (!MatchesState(journal.RootDirectory, entry, true))
@@ -444,7 +473,20 @@ namespace BackupSoftwareManagment.Core.Restores
                     else if (entry.Kind == RestoreEntryKind.Directory)
                     {
                         CheckState(journal.RootDirectory, entry, true);
-                        Directory.Delete(ExistingTarget(journal.RootDirectory, entry.RelativePath, true), false);
+                        string target = ExistingTarget(journal.RootDirectory, entry.RelativePath, true);
+                        try
+                        {
+                            Directory.Delete(target, false);
+                            entry.RetainedForExtraItems = false;
+                        }
+                        catch (IOException exception) when (journal.FormatVersion == 3 && (exception.HResult & 0xFFFF) == 145)
+                        {
+                            entry.RetainedForExtraItems = true;
+                            entry.Applied = false;
+                            RestoreJournalStorage.Write(directory, journal);
+                            progress?.Report(new BackupProgress { Message = "保留包含新增内容的目录：" + entry.RelativePath });
+                            continue;
+                        }
                     }
                     else if (entry.Action == RestoreAction.Add)
                     {
@@ -465,7 +507,21 @@ namespace BackupSoftwareManagment.Core.Restores
                 journal.Status = undo ? RestoreJournalStatus.Undone : RestoreJournalStatus.RolledBack;
                 RestoreJournalStorage.Write(directory, journal);
                 File.Delete(PointerPath);
-                return new RestoreResult { Success = undo, RolledBack = true, Message = undo ? "已撤销本次恢复，回到恢复前状态。" : "已还原到恢复前状态。", OperationDirectory = directory };
+                bool retainedDirectory = false;
+                foreach (RestoreJournalEntry entry in journal.Entries)
+                {
+                    if (entry.RetainedForExtraItems)
+                    {
+                        retainedDirectory = true;
+                        break;
+                    }
+                }
+                string message = undo ? "已撤销本次恢复，回到恢复前状态。" : "已还原到恢复前状态。";
+                if (retainedDirectory)
+                {
+                    message = undo ? "已撤销本次恢复并还原所选文件；为保留新增内容，其所在必要目录已保留。" : "已还原所选文件；为保留新增内容，其所在必要目录已保留。";
+                }
+                return new RestoreResult { Success = undo, RolledBack = true, Message = message, OperationDirectory = directory };
             }
             catch (Exception exception) when (IsOperationFailure(exception))
             {
@@ -608,47 +664,109 @@ namespace BackupSoftwareManagment.Core.Restores
             historical.Scope = JsonSerializer.Deserialize<BackupScope>(JsonSerializer.SerializeToUtf8Bytes(manifest.Scope))!;
             scanner.NormalizeScope(historical, CancellationToken.None);
             string profileFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(normalized)));
-            string snapshotFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
+            string snapshotFingerprint = RestorePlan.ComputeSnapshotFingerprint(manifest);
             if (!string.Equals(profileFingerprint, journal.ProfileFingerprint, StringComparison.OrdinalIgnoreCase) || !string.Equals(snapshotFingerprint, journal.SnapshotFingerprint, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("事务档案或历史清单与恢复前记录不一致。");
             }
+            if (journal.Selection != null)
+            {
+                Require(RestorePlanner.ValidateSelection(journal.Selection, manifest, out RestoreSelection selection));
+                if (!journal.Selection.IsEquivalentTo(selection))
+                {
+                    throw new InvalidOperationException("恢复事务的选区与规范化结果不一致。");
+                }
+            }
             ScopeMatcher historicalExclusions = new ScopeMatcher(historical.Scope);
             ScopeMatcher currentExclusions = new ScopeMatcher(normalized.Scope);
+            HashSet<string> historicalDirectories = SnapshotManifestReader.GetRequiredDirectories(manifest);
             foreach (RestoreJournalEntry entry in journal.Entries)
             {
                 if (historicalExclusions.TryMatch(entry.RelativePath, out _, out _) || currentExclusions.TryMatch(entry.RelativePath, out _, out _))
                 {
                     throw new InvalidOperationException("事务路径命中排除范围：" + entry.RelativePath);
                 }
-                if (!WithinHistoricalScope(entry, manifest))
+                if (!WithinHistoricalScope(entry, manifest, historicalDirectories, journal.Selection))
                 {
                     throw new InvalidOperationException("事务路径或动作与历史范围不一致：" + entry.RelativePath);
                 }
+                if (journal.Selection != null && !WithinSelectedScope(entry, journal.Selection))
+                {
+                    throw new InvalidOperationException("事务路径或动作超出已选恢复范围：" + entry.RelativePath);
+                }
+            }
+            if (journal.Selection != null)
+            {
+                RequireSelectedSnapshotCoverage(journal, manifest, historicalDirectories);
             }
             return journal;
+        }
+
+        /// <summary>检查事务未遗漏选中历史文件及其所需目录，不读取操作中的目标状态。</summary>
+        /// <param name="journal">已验证身份及选区的事务。</param>
+        /// <param name="manifest">事务引用的有效历史清单。</param>
+        /// <param name="historicalDirectories">历史清单中要求保留的完整目录集合。</param>
+        private static void RequireSelectedSnapshotCoverage(RestoreJournal journal, SnapshotManifest manifest, HashSet<string> historicalDirectories)
+        {
+            RestoreSelection selection = journal.Selection!;
+            HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (RestoreJournalEntry entry in journal.Entries)
+            {
+                paths.Add(entry.RelativePath);
+            }
+            foreach (SnapshotFile file in manifest.Files)
+            {
+                string relativePath = file.RelativePath.Replace('/', '\\');
+                if (selection.IncludesFile(relativePath) && !paths.Contains(relativePath))
+                {
+                    throw new InvalidOperationException("恢复事务遗漏选中的历史文件：" + relativePath);
+                }
+            }
+            foreach (string directory in historicalDirectories)
+            {
+                if (directory != "." && selection.IncludesDirectory(directory) && !paths.Contains(directory))
+                {
+                    throw new InvalidOperationException("恢复事务遗漏选中的历史目录：" + directory);
+                }
+            }
         }
 
         /// <summary>核对历史清单中的文件身份和动作，避免损坏事务将其他文件当作恢复目标。</summary>
         /// <param name="entry">待验证的事务项。</param>
         /// <param name="manifest">严格读取的历史清单。</param>
+        /// <param name="historicalDirectories">历史快照应保留或补回的目录集合。</param>
+        /// <param name="selection">新版选区；null 表示旧版整套范围。</param>
         /// <returns>动作属于历史范围且文件目标版本一致时为 true。</returns>
-        private static bool WithinHistoricalScope(RestoreJournalEntry entry, SnapshotManifest manifest)
+        private static bool WithinHistoricalScope(RestoreJournalEntry entry, SnapshotManifest manifest, HashSet<string> historicalDirectories, RestoreSelection? selection)
         {
+            if (selection != null && selection.IgnoreExtraItems && entry.Kind == RestoreEntryKind.Directory && !historicalDirectories.Contains(entry.RelativePath))
+            {
+                return false;
+            }
+            if (entry.Kind == RestoreEntryKind.Directory && (entry.Action == RestoreAction.CreateDirectory && !historicalDirectories.Contains(entry.RelativePath) || entry.Action == RestoreAction.RemoveDirectory && historicalDirectories.Contains(entry.RelativePath)))
+            {
+                return false;
+            }
             foreach (SnapshotFile file in manifest.Files)
             {
-                if (string.Equals(file.RelativePath, entry.RelativePath, StringComparison.OrdinalIgnoreCase))
+                string relativePath = file.RelativePath.Replace('/', '\\');
+                if (string.Equals(relativePath, entry.RelativePath, StringComparison.OrdinalIgnoreCase))
                 {
                     return entry.Kind == RestoreEntryKind.File && (entry.Action == RestoreAction.Add || entry.Action == RestoreAction.Replace || entry.Action == RestoreAction.Keep) && file.Length == entry.AfterLength && string.Equals(file.Sha256, entry.AfterSha256, StringComparison.OrdinalIgnoreCase) && file.LastWriteTimeUtc == entry.AfterLastWriteTimeUtc;
                 }
-                if (entry.Kind == RestoreEntryKind.Directory && file.RelativePath.StartsWith(entry.RelativePath + "\\", StringComparison.OrdinalIgnoreCase))
+                if (entry.Kind == RestoreEntryKind.Directory && relativePath.StartsWith(entry.RelativePath + "\\", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
-            foreach (string directory in manifest.Scope.IncludedDirectories)
+            foreach (string includedDirectory in manifest.Scope.IncludedDirectories)
             {
+                string directory = includedDirectory.Replace('/', '\\');
                 if (entry.Kind == RestoreEntryKind.File && entry.Action == RestoreAction.Remove && (directory == "." || entry.RelativePath.StartsWith(directory + "\\", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+                if (entry.Kind == RestoreEntryKind.File && entry.Action == RestoreAction.Keep && selection != null && !selection.RemoveExtras && !selection.IgnoreExtraItems && selection.CoversDirectory(entry.RelativePath) && (directory == "." || entry.RelativePath.StartsWith(directory + "\\", StringComparison.OrdinalIgnoreCase)) && entry.BeforeLength == entry.AfterLength && string.Equals(entry.BeforeSha256, entry.AfterSha256, StringComparison.OrdinalIgnoreCase) && entry.BeforeLastWriteTimeUtc == entry.AfterLastWriteTimeUtc)
                 {
                     return true;
                 }
@@ -661,14 +779,28 @@ namespace BackupSoftwareManagment.Core.Restores
                     return true;
                 }
             }
-            foreach (string directory in manifest.Directories)
+            foreach (string includedDirectory in manifest.Directories)
             {
+                string directory = includedDirectory.Replace('/', '\\');
                 if (entry.Kind == RestoreEntryKind.Directory && string.Equals(directory, entry.RelativePath, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
             return false;
+        }
+
+        /// <summary>约束事务动作属于冻结选区；额外文件和目录只允许在明确选择的目录内清理。</summary>
+        /// <param name="entry">历史范围校验通过的事务项。</param>
+        /// <param name="selection">用户确认并持久化的恢复选区。</param>
+        /// <returns>路径及动作属于本次选择时为 true。</returns>
+        private static bool WithinSelectedScope(RestoreJournalEntry entry, RestoreSelection selection)
+        {
+            if (entry.Action == RestoreAction.Remove || entry.Action == RestoreAction.RemoveDirectory)
+            {
+                return selection.RemoveExtras && selection.CoversDirectory(entry.RelativePath);
+            }
+            return entry.Kind == RestoreEntryKind.File ? selection.IncludesFile(entry.RelativePath) : selection.IncludesDirectory(entry.RelativePath);
         }
 
         /// <summary>检查所有需修改路径仍处于恢复后状态，任何差异都会阻止撤销或完成声明。</summary>
@@ -681,12 +813,12 @@ namespace BackupSoftwareManagment.Core.Restores
             }
         }
 
-        /// <summary>重新扫描原范围，确认被保全的全部路径及当前文件集合均回到事务前状态。</summary>
+        /// <summary>重新扫描原范围并核对事务前状态；新版保留策略允许保留含新增内容的必要父目录。</summary>
         /// <param name="journal">持有原始状态的事务。</param>
         /// <param name="profiles">当前完整档案集合。</param>
         private void VerifyOriginalScope(RestoreJournal journal, IReadOnlyList<SoftwareProfile> profiles)
         {
-            RestorePlan original = _planner.Prepare(journal.LibraryDirectory, journal.Profile, profiles, journal.SnapshotId, CancellationToken.None);
+            RestorePlan original = PrepareSelection(journal.LibraryDirectory, journal.Profile, profiles, journal.SnapshotId, journal.Selection, CancellationToken.None);
             if (!original.Success)
             {
                 throw new InvalidOperationException("还原后无法重新检查原范围：" + original.Message);
@@ -706,7 +838,12 @@ namespace BackupSoftwareManagment.Core.Restores
             }
             foreach (RestoreJournalEntry entry in journal.Entries)
             {
-                if (!entries.TryGetValue(entry.RelativePath, out RestorePlanEntry? actual) || actual.Kind != entry.Kind || actual.Action != entry.Action || actual.BeforeLength != entry.BeforeLength || !string.Equals(actual.BeforeSha256, entry.BeforeSha256, StringComparison.OrdinalIgnoreCase) || actual.BeforeLastWriteTimeUtc != entry.BeforeLastWriteTimeUtc || actual.AfterLength != entry.AfterLength || !string.Equals(actual.AfterSha256, entry.AfterSha256, StringComparison.OrdinalIgnoreCase) || actual.AfterLastWriteTimeUtc != entry.AfterLastWriteTimeUtc)
+                if (!entries.TryGetValue(entry.RelativePath, out RestorePlanEntry? actual))
+                {
+                    throw new InvalidOperationException("还原后范围与恢复前不一致：" + entry.RelativePath);
+                }
+                bool retainedDirectory = journal.FormatVersion == 3 && entry.RetainedForExtraItems && entry.Kind == RestoreEntryKind.Directory && entry.Action == RestoreAction.CreateDirectory && actual.Action == RestoreAction.Keep;
+                if (actual.Kind != entry.Kind || actual.Action != entry.Action && !retainedDirectory || actual.BeforeLength != entry.BeforeLength || !string.Equals(actual.BeforeSha256, entry.BeforeSha256, StringComparison.OrdinalIgnoreCase) || actual.BeforeLastWriteTimeUtc != entry.BeforeLastWriteTimeUtc || actual.AfterLength != entry.AfterLength || !string.Equals(actual.AfterSha256, entry.AfterSha256, StringComparison.OrdinalIgnoreCase) || actual.AfterLastWriteTimeUtc != entry.AfterLastWriteTimeUtc)
                 {
                     throw new InvalidOperationException("还原后范围与恢复前不一致：" + entry.RelativePath);
                 }
@@ -735,9 +872,9 @@ namespace BackupSoftwareManagment.Core.Restores
         /// <param name="plan">重新生成的预览。</param>
         private static void RequireFingerprints(RestoreJournal journal, RestorePlan plan)
         {
-            if (!string.Equals(journal.ProfileFingerprint, plan.ProfileFingerprint, StringComparison.OrdinalIgnoreCase) || !string.Equals(journal.SnapshotFingerprint, plan.SnapshotFingerprint, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(journal.ProfileFingerprint, plan.ProfileFingerprint, StringComparison.OrdinalIgnoreCase) || !string.Equals(journal.SnapshotFingerprint, plan.SnapshotFingerprint, StringComparison.OrdinalIgnoreCase) || journal.Selection == null && plan.Selection != null || journal.Selection != null && !journal.Selection.IsEquivalentTo(plan.Selection))
             {
-                throw new InvalidOperationException("软件档案或历史清单在操作期间发生变化。");
+                throw new InvalidOperationException("软件档案、历史清单或恢复选区在操作期间发生变化。");
             }
         }
 

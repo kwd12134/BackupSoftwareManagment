@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text.Json;
+using BackupSoftwareManagment.Core.Backups;
 
 namespace BackupSoftwareManagment.Core.Restores
 {
@@ -73,15 +76,33 @@ namespace BackupSoftwareManagment.Core.Restores
         public string ProfileFingerprint { get; set; } = string.Empty;
         /// <summary>本次校验使用的历史清单 SHA-256，用于发现预览后的清单变更。</summary>
         public string SnapshotFingerprint { get; set; } = string.Empty;
+        /// <summary>获取或设置本次规范化选区；null 表示兼容旧版的历史完整范围。</summary>
+        public RestoreSelection? Selection { get; set; }
         /// <summary>按稳定顺序排列的文件与目录动作；额外目录从深到浅排在最后。</summary>
         public List<RestorePlanEntry> Entries { get; set; } = new List<RestorePlanEntry>();
+
+        /// <summary>核对恢复计划是否对应界面加载时展示的历史清单。</summary>
+        /// <param name="manifest">界面展示的已通过结构检查的历史清单。</param>
+        /// <returns>计划成功且清单身份和内容一致时为 true；不检查文件载荷。</returns>
+        public bool MatchesSnapshot(SnapshotManifest manifest)
+        {
+            return Success && manifest.ProfileId == ProfileId && manifest.SnapshotId == SnapshotId && string.Equals(SnapshotFingerprint, ComputeSnapshotFingerprint(manifest), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>对已读取的历史清单计算稳定内容指纹，用于比较同一序列化格式下的清单版本。</summary>
+        /// <param name="manifest">需要计算指纹的历史清单。</param>
+        /// <returns>清单序列化内容的 SHA-256 十六进制文本。</returns>
+        internal static string ComputeSnapshotFingerprint(SnapshotManifest manifest)
+        {
+            return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
+        }
 
         /// <summary>比较两次成功预览的身份、目标及各项内容版本，不访问文件系统。</summary>
         /// <param name="other">需要比较的另一次计划。</param>
         /// <returns>所有参与执行的字段一致时返回 true。</returns>
         public bool IsEquivalentTo(RestorePlan other)
         {
-            if (!Success || !other.Success || ProfileId != other.ProfileId || SnapshotId != other.SnapshotId || !string.Equals(RootDirectory, other.RootDirectory, StringComparison.OrdinalIgnoreCase) || !string.Equals(SnapshotDirectory, other.SnapshotDirectory, StringComparison.OrdinalIgnoreCase) || ProfileFingerprint != other.ProfileFingerprint || SnapshotFingerprint != other.SnapshotFingerprint || Entries.Count != other.Entries.Count)
+            if (!Success || !other.Success || ProfileId != other.ProfileId || SnapshotId != other.SnapshotId || !string.Equals(RootDirectory, other.RootDirectory, StringComparison.OrdinalIgnoreCase) || !string.Equals(SnapshotDirectory, other.SnapshotDirectory, StringComparison.OrdinalIgnoreCase) || ProfileFingerprint != other.ProfileFingerprint || SnapshotFingerprint != other.SnapshotFingerprint || (Selection == null ? other.Selection != null : !Selection.IsEquivalentTo(other.Selection)) || Entries.Count != other.Entries.Count)
             {
                 return false;
             }

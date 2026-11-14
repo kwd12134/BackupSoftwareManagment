@@ -30,7 +30,7 @@ namespace BackupSoftwareManagment.Core.Restores
             _validator = libraryValidator.PathValidator;
         }
 
-        /// <summary>校验完整快照并扫描其冻结范围，生成文件恢复和额外空目录清理计划；本方法不写入目标。</summary>
+        /// <summary>按旧版完整历史范围生成恢复计划，用于兼容已有事务和调用方；本方法不写入目标。</summary>
         /// <param name="libraryDirectory">已有的本地备份库。</param>
         /// <param name="profile">当前选中的软件档案。</param>
         /// <param name="profiles">完整档案集合，用于校验目录边界。</param>
@@ -39,6 +39,39 @@ namespace BackupSoftwareManagment.Core.Restores
         /// <param name="progress">可选的只读扫描和校验进度。</param>
         /// <returns>成功时返回完整计划；业务校验失败时 Success 为 false，技术异常向操作边界传播。</returns>
         public RestorePlan Prepare(string libraryDirectory, SoftwareProfile profile, IReadOnlyList<SoftwareProfile> profiles, Guid snapshotId, CancellationToken cancellationToken, IProgress<BackupProgress>? progress = null)
+        {
+            return PrepareCore(libraryDirectory, profile, profiles, snapshotId, null, cancellationToken, progress);
+        }
+
+        /// <summary>校验完整快照并生成所选文件和目录的恢复计划，不触及未选范围。</summary>
+        /// <param name="libraryDirectory">已有的本地备份库。</param>
+        /// <param name="profile">当前选中的软件档案。</param>
+        /// <param name="profiles">完整档案集合，用于校验目录边界。</param>
+        /// <param name="snapshotId">该档案下的历史快照 ID。</param>
+        /// <param name="selection">显式选择的历史文件或目录及额外文件策略，不能为空或空选。</param>
+        /// <param name="cancellationToken">取消扫描与校验的令牌。</param>
+        /// <param name="progress">可选的只读扫描和校验进度。</param>
+        /// <returns>成功时返回独立冻结选区的计划；业务校验失败时 Success 为 false。忽略新增项时不递归扫描额外内容。</returns>
+        public RestorePlan Prepare(string libraryDirectory, SoftwareProfile profile, IReadOnlyList<SoftwareProfile> profiles, Guid snapshotId, RestoreSelection selection, CancellationToken cancellationToken, IProgress<BackupProgress>? progress = null)
+        {
+            if (selection == null || selection.Files == null || selection.Directories == null)
+            {
+                return new RestorePlan { Message = "请明确选择需要恢复的文件或文件夹。" };
+            }
+            RestoreSelection frozen = selection.Clone();
+            return PrepareCore(libraryDirectory, profile, profiles, snapshotId, frozen, cancellationToken, progress);
+        }
+
+        /// <summary>按旧版完整范围或显式选区只读计算恢复计划；不修改输入档案、历史或目标。</summary>
+        /// <param name="libraryDirectory">现有备份库。</param>
+        /// <param name="profile">所选软件档案。</param>
+        /// <param name="profiles">完整档案集合。</param>
+        /// <param name="snapshotId">历史快照 ID。</param>
+        /// <param name="selection">显式选区；null 表示旧版完整范围。</param>
+        /// <param name="cancellationToken">扫描和校验取消请求。</param>
+        /// <param name="progress">可选进度。</param>
+        /// <returns>独立恢复计划或明确的业务失败。</returns>
+        private RestorePlan PrepareCore(string libraryDirectory, SoftwareProfile profile, IReadOnlyList<SoftwareProfile> profiles, Guid snapshotId, RestoreSelection? selection, CancellationToken cancellationToken, IProgress<BackupProgress>? progress)
         {
             cancellationToken.ThrowIfCancellationRequested();
             RestorePlan plan = new RestorePlan { ProfileId = profile.Id, SnapshotId = snapshotId };
@@ -102,6 +135,19 @@ namespace BackupSoftwareManagment.Core.Restores
                 return plan;
             }
 
+            RestoreSelection? selectedScope = null;
+            if (selection != null)
+            {
+                validation = ValidateSelection(selection, manifest, out RestoreSelection normalizedSelection);
+                if (!validation.IsValid)
+                {
+                    plan.Message = validation.Message;
+                    return plan;
+                }
+                selectedScope = normalizedSelection;
+                plan.Selection = normalizedSelection.Clone();
+            }
+
             validation = _validator.ValidateCatalog(new[] { profile });
             if (!validation.IsValid)
             {
@@ -146,22 +192,36 @@ namespace BackupSoftwareManagment.Core.Restores
             ScopeMatcher currentMatcher = new ScopeMatcher(current.Scope);
             foreach (SnapshotFile file in manifest.Files)
             {
-                if (currentMatcher.TryMatch(file.RelativePath, out _, out string reason))
+                string relative = file.RelativePath.Replace('/', '\\');
+                if (selectedScope != null && !selectedScope.IncludesFile(relative))
                 {
-                    plan.Message = $"当前排除规则与历史备份文件冲突：{file.RelativePath}；{reason}";
+                    continue;
+                }
+                if (currentMatcher.TryMatch(relative, out _, out string reason))
+                {
+                    plan.Message = $"当前排除规则与历史备份文件冲突：{relative}；{reason}";
                     return plan;
                 }
             }
 
             foreach (string directory in manifest.Directories)
             {
-                if (currentMatcher.TryMatch(directory, out _, out string reason))
+                string relative = directory.Replace('/', '\\');
+                if (selectedScope != null && !selectedScope.IncludesDirectory(relative))
                 {
-                    plan.Message = $"当前排除规则与历史备份目录冲突：{directory}；{reason}";
+                    continue;
+                }
+                if (currentMatcher.TryMatch(relative, out _, out string reason))
+                {
+                    plan.Message = $"当前排除规则与历史备份目录冲突：{relative}；{reason}";
                     return plan;
                 }
             }
 
+            if (selectedScope != null)
+            {
+                historical.Scope = selectedScope.IgnoreExtraItems ? RestrictToSnapshotFiles(historical.Scope, selectedScope, manifest) : RestrictToSelection(historical.Scope, selectedScope);
+            }
             historical.Scope.ExcludedPaths.AddRange(current.Scope.ExcludedPaths);
             historical.Scope.ExcludedPatterns.AddRange(current.Scope.ExcludedPatterns);
             ScopeMatcher combinedMatcher = new ScopeMatcher(historical.Scope);
@@ -215,12 +275,24 @@ namespace BackupSoftwareManagment.Core.Restores
                     continue;
                 }
 
-                result.Add(entry.RelativePath, new RestorePlanEntry { RelativePath = entry.RelativePath, Kind = RestoreEntryKind.File, Action = RestoreAction.Remove, BeforeLength = entry.Length, BeforeSha256 = entry.Sha256, BeforeLastWriteTimeUtc = entry.LastWriteTimeUtc });
+                RestorePlanEntry file = new RestorePlanEntry { RelativePath = entry.RelativePath, Kind = RestoreEntryKind.File, Action = RestoreAction.Remove, BeforeLength = entry.Length, BeforeSha256 = entry.Sha256, BeforeLastWriteTimeUtc = entry.LastWriteTimeUtc };
+                if (selectedScope != null && !selectedScope.RemoveExtras)
+                {
+                    file.Action = RestoreAction.Keep;
+                    file.AfterLength = entry.Length;
+                    file.AfterSha256 = entry.Sha256;
+                    file.AfterLastWriteTimeUtc = entry.LastWriteTimeUtc;
+                }
+                result.Add(entry.RelativePath, file);
             }
 
             HashSet<string> directories = SnapshotManifestReader.GetRequiredDirectories(manifest);
             foreach (string directory in directories)
             {
+                if (selectedScope != null && !selectedScope.IncludesDirectory(directory))
+                {
+                    continue;
+                }
                 validation = ResolveTarget(current.RootDirectory, directory, true, out string target);
                 if (!validation.IsValid)
                 {
@@ -243,6 +315,10 @@ namespace BackupSoftwareManagment.Core.Restores
 
             foreach (SnapshotFile file in manifest.Files)
             {
+                if (selectedScope != null && !selectedScope.IncludesFile(file.RelativePath))
+                {
+                    continue;
+                }
                 validation = ResolveTarget(current.RootDirectory, file.RelativePath, false, out string target);
                 if (!validation.IsValid)
                 {
@@ -284,7 +360,7 @@ namespace BackupSoftwareManagment.Core.Restores
             List<RestorePlanEntry> removedDirectories = new List<RestorePlanEntry>();
             foreach (ScopeEntry entry in currentEntries.Values)
             {
-                if (entry.Kind != ScopeEntryKind.Directory || entry.RelativePath == "." || directories.Contains(entry.RelativePath) || HasExcludedDescendant(entry.RelativePath, excludedEntries))
+                if (entry.Kind != ScopeEntryKind.Directory || entry.RelativePath == "." || directories.Contains(entry.RelativePath) || selectedScope != null && !selectedScope.RemoveExtras || HasExcludedDescendant(entry.RelativePath, excludedEntries))
                 {
                     continue;
                 }
@@ -299,12 +375,128 @@ namespace BackupSoftwareManagment.Core.Restores
             plan.RootDirectory = current.RootDirectory;
             plan.SnapshotDirectory = verify.SnapshotDirectory!;
             plan.ProfileFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(current)));
-            plan.SnapshotFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest)));
+            plan.SnapshotFingerprint = RestorePlan.ComputeSnapshotFingerprint(manifest);
             plan.Entries = new List<RestorePlanEntry>(result.Values);
             plan.Entries.AddRange(removedDirectories);
             plan.Success = true;
             plan.Message = "恢复预览已生成；执行前仍需确认范围、停止软件并重新校验。";
             return plan;
+        }
+
+        /// <summary>只依据已校验的历史清单规范化选区，不读取目标或允许选取清单之外的路径。</summary>
+        /// <param name="selection">需要核对的显式文件及目录选择。</param>
+        /// <param name="manifest">已通过快照结构校验的历史清单。</param>
+        /// <param name="normalized">成功时包含独立排序路径及原额外文件策略。</param>
+        /// <returns>选区非空、策略互不矛盾且路径及类型属于历史清单时通过。</returns>
+        internal static ValidationResult ValidateSelection(RestoreSelection selection, SnapshotManifest manifest, out RestoreSelection normalized)
+        {
+            normalized = new RestoreSelection { RemoveExtras = selection.RemoveExtras, IgnoreExtraItems = selection.IgnoreExtraItems };
+            if (selection.Files == null || selection.Directories == null)
+            {
+                return ValidationResult.Invalid("恢复文件和目录选择不能为空。");
+            }
+            if (selection.IgnoreExtraItems && selection.RemoveExtras)
+            {
+                return ValidationResult.Invalid("保留新增项目的恢复策略不能同时移出新增文件。");
+            }
+
+            Dictionary<string, string> files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SnapshotFile file in manifest.Files)
+            {
+                string path = file.RelativePath.Replace('/', '\\');
+                files.Add(path, path);
+            }
+            HashSet<string> directories = SnapshotManifestReader.GetRequiredDirectories(manifest);
+            HashSet<string> selectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in selection.Files)
+            {
+                if (!SnapshotPaths.TryNormalizeRelative(file, false, out string path) || !files.TryGetValue(path, out string? actual))
+                {
+                    return ValidationResult.Invalid("选择的文件不属于该备份：" + file);
+                }
+                if (selectedFiles.Add(actual))
+                {
+                    normalized.Files.Add(actual);
+                }
+            }
+
+            HashSet<string> selectedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string directory in selection.Directories)
+            {
+                if (!SnapshotPaths.TryNormalizeRelative(directory, true, out string path) || !directories.TryGetValue(path, out string? actual))
+                {
+                    return ValidationResult.Invalid("选择的文件夹不属于该备份：" + directory);
+                }
+                if (selectedDirectories.Add(actual))
+                {
+                    normalized.Directories.Add(actual);
+                }
+            }
+            if (normalized.Files.Count == 0 && normalized.Directories.Count == 0)
+            {
+                return ValidationResult.Invalid("请至少选择一个历史文件或文件夹。");
+            }
+            normalized.Files.Sort(StringComparer.OrdinalIgnoreCase);
+            normalized.Directories.Sort(StringComparer.OrdinalIgnoreCase);
+            return ValidationResult.Valid();
+        }
+
+        /// <summary>构造历史包含范围与本次选择的交集，保留历史排除规则，不扩大为父目录范围。</summary>
+        /// <param name="historical">历史快照的规范化范围。</param>
+        /// <param name="selection">已根据历史清单校验的独立选择。</param>
+        /// <returns>仅包含选中且原本属于历史范围的扫描规则。</returns>
+        private static BackupScope RestrictToSelection(BackupScope historical, RestoreSelection selection)
+        {
+            BackupScope scope = new BackupScope { ExcludedPaths = new List<string>(historical.ExcludedPaths), ExcludedPatterns = new List<string>(historical.ExcludedPatterns) };
+            foreach (string included in historical.IncludedFiles)
+            {
+                if (selection.IncludesFile(included))
+                {
+                    scope.IncludedFiles.Add(included);
+                }
+            }
+
+            foreach (string included in historical.IncludedDirectories)
+            {
+                foreach (string directory in selection.Directories)
+                {
+                    if (RestoreSelection.IsWithin(directory, included))
+                    {
+                        scope.IncludedDirectories.Add(directory);
+                    }
+                    else if (RestoreSelection.IsWithin(included, directory))
+                    {
+                        scope.IncludedDirectories.Add(included);
+                    }
+                }
+                foreach (string file in selection.Files)
+                {
+                    if (RestoreSelection.IsWithin(file, included))
+                    {
+                        scope.IncludedFiles.Add(file);
+                    }
+                }
+            }
+            return scope;
+        }
+
+        /// <summary>只将选中历史文件加入扫描，避免递归枚举或读取备份后新增内容。</summary>
+        /// <param name="historical">历史快照的规范化范围，提供已经冻结的排除规则。</param>
+        /// <param name="selection">已校验的恢复选区。</param>
+        /// <param name="manifest">已经验证的完整历史清单。</param>
+        /// <returns>仅包含历史文件的扫描范围；目录状态由恢复计划单独校验。</returns>
+        private static BackupScope RestrictToSnapshotFiles(BackupScope historical, RestoreSelection selection, SnapshotManifest manifest)
+        {
+            BackupScope scope = new BackupScope { ExcludedPaths = new List<string>(historical.ExcludedPaths), ExcludedPatterns = new List<string>(historical.ExcludedPatterns) };
+            foreach (SnapshotFile file in manifest.Files)
+            {
+                string relative = file.RelativePath.Replace('/', '\\');
+                if (selection.IncludesFile(relative))
+                {
+                    scope.IncludedFiles.Add(relative);
+                }
+            }
+            return scope;
         }
 
         /// <summary>独立复制冻结范围，防止预览过程修改历史清单。</summary>
