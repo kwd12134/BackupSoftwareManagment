@@ -148,15 +148,19 @@
           <Grid Margin="0,8,0,0">
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
               <RowDefinition Height="*" />
               <RowDefinition Height="140" />
             </Grid.RowDefinitions>
             <WrapPanel Margin="0,0,0,8">
               <Button Content="加载历史" Command="{Binding LoadHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
               <Button Margin="8,0,0,0" Content="检查完整性" Command="{Binding VerifyCommand}" Style="{StaticResource ActionButtonStyle}" />
-              <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" Text="加载后默认选中第一条；点击其他行可切换。" />
+              <Button Margin="8,0,0,0" Content="标记重要" Command="{Binding ProtectHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="解除保护" Command="{Binding UnprotectHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
+              <Button Margin="8,0,0,0" Content="删除备份" Command="{Binding DeleteHistoryCommand}" Style="{StaticResource ActionButtonStyle}" />
             </WrapPanel>
-            <DataGrid Grid.Row="1" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory}" IsEnabled="{Binding CanChangeContext}" SelectionMode="Single" SelectionUnit="FullRow" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column">
+            <TextBlock Grid.Row="1" Margin="0,0,0,6" Text="{Binding HistoryManagementMessage}" TextWrapping="Wrap" Foreground="{StaticResource AccentBrush}" />
+            <DataGrid Grid.Row="2" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedHistory}" IsEnabled="{Binding CanChangeContext}" SelectionMode="Single" SelectionUnit="FullRow" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column">
               <DataGrid.RowStyle>
                 <Style TargetType="DataGridRow">
                   <Style.Triggers>
@@ -182,11 +186,32 @@
                 <DataGridTextColumn Header="创建时间（UTC+8）" Width="160" Binding="{Binding CreatedUtc, Converter={StaticResource ChinaTime}, StringFormat=yyyy-MM-dd HH:mm:ss}" />
                 <DataGridTextColumn Header="文件数" Width="60" Binding="{Binding FileCount}" />
                 <DataGridTextColumn Header="大小" Width="100" SortMemberPath="TotalBytes" Binding="{Binding TotalBytes, Converter={StaticResource FileSize}}" />
+                <DataGridTemplateColumn Header="重要保护" Width="90">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock>
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Setter Property="Text" Value="状态未知" />
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding IsProtected}" Value="True">
+                                <Setter Property="Text" Value="已保护" />
+                              </DataTrigger>
+                              <DataTrigger Binding="{Binding IsProtected}" Value="False">
+                                <Setter Property="Text" Value="未保护" />
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="状态" Width="*" Binding="{Binding Status}" />
                 <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Notes}" />
               </DataGrid.Columns>
             </DataGrid>
-            <TextBox Grid.Row="2" Margin="0,8,0,0" Text="{Binding HistoryDetails, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Style="{StaticResource InputTextBoxStyle}" />
+            <TextBox Grid.Row="3" Margin="0,8,0,0" Text="{Binding HistoryDetails, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Style="{StaticResource InputTextBoxStyle}" />
           </Grid>
         </TabItem>
         <TabItem Header="恢复预览与处理">

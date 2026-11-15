@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -179,6 +180,7 @@ namespace BackupSoftwareManagment.WpfTests
             VerifyPreserveNewFiles();
             VerifySelectAllAndExclude();
             VerifyPendingCommands();
+            VerifyHistoryManagement();
 
             VerifyCancellation();
             VerifyDamagedSettings();
@@ -410,8 +412,8 @@ namespace BackupSoftwareManagment.WpfTests
             _workspace.PreviewRestoreCommand.Execute();
             WaitForIdle(_workspace);
             Check(_workspace.RestoreCommand.CanExecute(), "全选后生成可执行预览");
-            _workspace.RestorePathSearch = "config/nested/KEEP.CFG";
-            Check(_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Count() == 1 && _workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().First().RelativePath == @"Config\Nested\keep.cfg", "路径搜索忽略大小写并支持正斜杠");
+            _workspace.RestorePathSearch = " config/nested/KEEP.CFG ";
+            Check(_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Count() == 1 && _workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().First().RelativePath == @"Config\Nested\keep.cfg", "路径搜索去掉前后空格、忽略大小写并支持正斜杠");
             Check(_workspace.RestoreSelectionItems.All(item => item.IsChecked) && _workspace.RestoreCommand.CanExecute(), "搜索只改变显示，隐藏的已选条目和恢复预览保持有效");
             _workspace.RestorePathSearch = "没有此路径";
             Check(!_workspace.RestoreSelectionView.Cast<RestoreSelectionItemViewModel>().Any() && _workspace.RestoreSelectionItems.All(item => item.IsChecked) && _workspace.RestoreCommand.CanExecute(), "无匹配搜索不改变全量选区和预览");
@@ -625,7 +627,7 @@ namespace BackupSoftwareManagment.WpfTests
             window.Close();
         }
 
-        /// <summary>生成另一条真实历史，验证列表单选、默认选择和当前身份提示。</summary>
+        /// <summary>生成另一条真实历史，验证批量刷新、列表单选、默认选择和当前身份提示。</summary>
         private void CreateAdditionalHistory()
         {
             SoftwareProfile profile = _main.SelectedProfile!;
@@ -633,14 +635,22 @@ namespace BackupSoftwareManagment.WpfTests
             ScopeScanResult scan = _scanner.Scan(profile, profiles, CancellationToken.None);
             BackupResult created = _snapshots.Create(_library, scan, profiles, "第二次备份", "test", CancellationToken.None);
             Check(created.Success, "创建第二条真实历史以检查切换");
+            List<NotifyCollectionChangedAction> historyChanges = new List<NotifyCollectionChangedAction>();
+            _workspace.History.CollectionChanged += RecordHistoryChange;
             _workspace.LoadHistoryCommand.Execute();
             WaitForIdle(_workspace);
+            _workspace.History.CollectionChanged -= RecordHistoryChange;
+            Check(historyChanges.Count == 1 && historyChanges[0] == NotifyCollectionChangedAction.Reset, "加载历史仅发送一次集合重置通知");
             Check(_workspace.History.Count == 2 && _workspace.SelectedHistory == _workspace.History[0], "加载历史默认选择第一条");
             SnapshotHistoryEntry selected = _workspace.SelectedHistory!;
             Check(_workspace.SelectedHistoryIdentity.Contains(selected.SnapshotId.ToString("N"), StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains("中国时间 UTC+8", StringComparison.Ordinal) && _workspace.SelectedHistoryIdentity.Contains(selected.CreatedUtc.AddHours(8).ToString("yyyy-MM-dd HH:mm:ss"), StringComparison.Ordinal) && _workspace.SelectedHistoryInfo.Contains(selected.Notes, StringComparison.Ordinal), "当前提示包含所选备份的中国时间、ID 和备注");
             DataGrid grid = FindHistoryGrid(_view, _workspace.History) ?? throw new InvalidOperationException("未找到历史表格");
             Check(grid.SelectionMode == DataGridSelectionMode.Single && grid.SelectionUnit == DataGridSelectionUnit.FullRow && grid.CellStyle != null && grid.RowStyle != null, "真实历史表格使用整行单选及选中样式");
+            List<NotifyCollectionChangedAction> fileChanges = new List<NotifyCollectionChangedAction>();
+            _workspace.RestoreSelectionItems.CollectionChanged += RecordFileChange;
             grid.SelectedItem = _workspace.History[1];
+            _workspace.RestoreSelectionItems.CollectionChanged -= RecordFileChange;
+            Check(fileChanges.Count == 1 && fileChanges[0] == NotifyCollectionChangedAction.Reset, "切换历史仅发送一次历史文件集合重置通知");
             Check(_workspace.SelectedHistory == _workspace.History[1] && _workspace.SelectedHistoryIdentity.Contains(_workspace.History[1].SnapshotId.ToString("N"), StringComparison.Ordinal), "通过真实表格切换后提示同步更新");
             grid.SelectedItem = selected;
             TabItem historyTab = FindTab(_view, "备份历史") ?? throw new InvalidOperationException("未找到备份历史页");
@@ -657,6 +667,18 @@ namespace BackupSoftwareManagment.WpfTests
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using FileStream screenshot = File.Create(Path.Combine(_directory, "历史选择界面.png"));
             encoder.Save(screenshot);
+
+            // 记录整批加载历史列表时的集合通知。
+            void RecordHistoryChange(object? sender, NotifyCollectionChangedEventArgs args)
+            {
+                historyChanges.Add(args.Action);
+            }
+
+            // 记录切换历史时文件列表的集合通知。
+            void RecordFileChange(object? sender, NotifyCollectionChangedEventArgs args)
+            {
+                fileChanges.Add(args.Action);
+            }
         }
 
         /// <summary>模拟启动时遇到损坏的待处理记录，确认阻断写入且允许查看历史。</summary>
@@ -670,9 +692,122 @@ namespace BackupSoftwareManagment.WpfTests
             Check(!pending.PreviewRestoreCommand.CanExecute() && !pending.CreateBackupCommand.CanExecute() && pending.LoadHistoryCommand.CanExecute(), "待处理状态阻止写入，保留历史查看");
             Check(!pending.ChooseLibraryCommand.CanExecute() && !pending.ReloadLibraryCommand.CanExecute() && pending.RefreshPendingCommand.CanExecute(), "待处理状态不能切换备份库，但可以重新检查");
             Check(!pending.RollbackPendingCommand.CanExecute() && pending.PendingRestoreMessage.Length > 0, "损坏记录明确显示待处理且禁止无法确认身份的还原");
+            pending.LoadHistoryCommand.Execute();
+            WaitForIdle(pending);
+            Check(pending.SelectedHistory?.Manifest != null && !pending.ProtectHistoryCommand.CanExecute() && !pending.UnprotectHistoryCommand.CanExecute() && !pending.DeleteHistoryCommand.CanExecute(), "未完成恢复期间可查看历史但禁用保护修改和删除");
             File.Delete(pointer);
             pending.RefreshPendingCommand.Execute();
             Check(pending.CanModifyProfiles && pendingMain.EditProfileCommand.CanExecute(), "人工处理记录后重新检查可恢复档案操作");
+        }
+
+        /// <summary>使用真实快照和界面命令检查保护、拒绝删除、确认、重载及删除边界。</summary>
+        private void VerifyHistoryManagement()
+        {
+            SoftwareProfile profile = _main.SelectedProfile!;
+            IReadOnlyList<SoftwareProfile> profiles = _main.SoftwareProfiles.ToList();
+            ScopeScanResult scan = _scanner.Scan(profile, profiles, CancellationToken.None);
+            BackupResult created = _snapshots.Create(_library, scan, profiles, "历史管理回归", "test", CancellationToken.None);
+            Check(created.Success, "创建独立历史供保护和删除界面回归");
+            _workspace.LoadHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            SnapshotHistoryEntry entry = _workspace.History.First(item => item.Notes == "历史管理回归");
+            _workspace.SelectedHistory = entry;
+            Guid snapshotId = entry.SnapshotId;
+            string snapshotDirectory = entry.SnapshotDirectory;
+            string metadataPath = Path.Combine(snapshotDirectory, "metadata.json");
+            string sourcePath = Path.Combine(profile.RootDirectory, "Config", "Nested", "keep.cfg");
+            byte[] sourceBefore = File.ReadAllBytes(sourcePath);
+            Check(entry.IsProtected == false && _workspace.ProtectHistoryCommand.CanExecute() && _workspace.DeleteHistoryCommand.CanExecute() && !_workspace.UnprotectHistoryCommand.CanExecute(), "新历史未保护，可标记重要或请求删除");
+            TabItem historyTab = FindTab(_view, "备份历史") ?? throw new InvalidOperationException("未找到备份历史页");
+            historyTab.IsSelected = true;
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
+            Button protectButton = FindButton(_view, "标记重要") ?? throw new InvalidOperationException("未找到标记重要按钮");
+            Button unprotectButton = FindButton(_view, "解除保护") ?? throw new InvalidOperationException("未找到解除保护按钮");
+            Button deleteButton = FindButton(_view, "删除备份") ?? throw new InvalidOperationException("未找到删除备份按钮");
+            Check(protectButton.IsEnabled && deleteButton.IsEnabled && !unprotectButton.IsEnabled, "真实历史页中未保护记录的按钮状态与操作一致");
+
+            _workspace.ProtectHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(_workspace.SelectedHistory?.SnapshotId == snapshotId && _workspace.SelectedHistory.IsProtected == true && !_workspace.DeleteHistoryCommand.CanExecute() && _workspace.UnprotectHistoryCommand.CanExecute(), "标记重要后保留所选历史并禁用删除");
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(_view.UpdateLayout));
+            Check(!protectButton.IsEnabled && !deleteButton.IsEnabled && unprotectButton.IsEnabled, "真实历史页中受保护记录禁用删除并允许解除保护");
+            Check(_logger.Entries.Any(item => item.Contains("标记重要", StringComparison.Ordinal) && item.Contains(snapshotId.ToString("N"), StringComparison.Ordinal)), "重要保护成功记录操作日志及备份身份");
+
+            BackupWorkspaceViewModel reloaded = CreateWorkspace();
+            MainWindowViewModel reloadedMain = new MainWindowViewModel(_logger, _paths, _catalog, _dialogs, reloaded);
+            reloaded.LoadHistoryCommand.Execute();
+            WaitForIdle(reloaded);
+            reloaded.SelectedHistory = reloaded.History.First(item => item.SnapshotId == snapshotId);
+            Check(reloadedMain.SelectedProfile?.Id == profile.Id && reloaded.SelectedHistory.IsProtected == true && !reloaded.DeleteHistoryCommand.CanExecute(), "重新创建工作区并加载历史后重要保护仍生效");
+
+            _dialogs.Confirmations.Enqueue(false);
+            _workspace.UnprotectHistoryCommand.Execute();
+            Check(_workspace.SelectedHistory?.IsProtected == true && Directory.Exists(snapshotDirectory), "取消解除保护不修改备份和保护状态");
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.UnprotectHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(_workspace.SelectedHistory?.IsProtected == false && _workspace.DeleteHistoryCommand.CanExecute(), "确认解除重要保护后允许请求删除");
+
+            _workspace.SelectAllRestoreItemsCommand.Execute();
+            _workspace.PreviewRestoreCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(_workspace.RestoreCommand.CanExecute(), "删除前可生成选中历史的恢复预览");
+            _dialogs.Confirmations.Enqueue(false);
+            _workspace.DeleteHistoryCommand.Execute();
+            Check(Directory.Exists(snapshotDirectory) && _workspace.RestoreCommand.CanExecute(), "取消删除保留历史和原恢复预览");
+            Check(_dialogs.LastConfirmation.Contains(snapshotId.ToString("N"), StringComparison.Ordinal) && _dialogs.LastConfirmation.Contains("不可撤销", StringComparison.Ordinal) && _dialogs.LastConfirmation.Contains(_library, StringComparison.Ordinal), "删除确认展示备份身份、库及不可撤销提示");
+
+            string metadataBeforeChange = File.ReadAllText(metadataPath, Encoding.UTF8);
+            Check(metadataBeforeChange.Contains("历史管理回归", StringComparison.Ordinal), "备份元信息包含当前确认备注");
+            File.WriteAllText(metadataPath, metadataBeforeChange.Replace("历史管理回归", "外部修改备注", StringComparison.Ordinal), new UTF8Encoding(false));
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.DeleteHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(Directory.Exists(snapshotDirectory) && _workspace.SelectedHistory?.Notes == "外部修改备注", "选中后外部修改备注且保护状态未变时拒绝删除并重载");
+
+            string manifestPath = Path.Combine(snapshotDirectory, "manifest.json");
+            string manifestBeforeChange = File.ReadAllText(manifestPath, Encoding.UTF8);
+            Check(manifestBeforeChange.Contains("\"ToolVersion\": \"test\"", StringComparison.Ordinal), "测试快照清单包含预期版本");
+            File.WriteAllText(manifestPath, manifestBeforeChange.Replace("\"ToolVersion\": \"test\"", "\"ToolVersion\": \"external\"", StringComparison.Ordinal), new UTF8Encoding(false));
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.DeleteHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(Directory.Exists(snapshotDirectory) && _workspace.SelectedHistory?.Manifest?.ToolVersion == "external", "同 ID 快照清单变化时拒绝删除并显示重新加载后的内容");
+
+            string externalMetadata = File.ReadAllText(metadataPath, Encoding.UTF8);
+            File.WriteAllText(metadataPath, externalMetadata.Replace("外部修改备注", "二次外部修改", StringComparison.Ordinal), new UTF8Encoding(false));
+            _workspace.ProtectHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(_workspace.SelectedHistory?.IsProtected == false && _workspace.SelectedHistory.Notes == "二次外部修改", "选中后外部修改备注时拒绝基于旧内容设置保护并刷新历史");
+
+            BackupResult protectedElsewhere = _snapshots.SetProtection(_library, profile.Id, snapshotId, false, true, _workspace.SelectedHistory!.Revision, profiles);
+            Check(protectedElsewhere.Success && _workspace.SelectedHistory?.IsProtected == false, "模拟确认前保护状态被其他操作改变");
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.DeleteHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(Directory.Exists(snapshotDirectory) && _workspace.SelectedHistory?.IsProtected == true && !_workspace.DeleteHistoryCommand.CanExecute(), "删除时重查保护状态并拒绝过期操作");
+            Check(_logger.Warnings.Any(item => item.Contains(snapshotId.ToString("N"), StringComparison.Ordinal)), "拒绝删除记录告警及备份身份");
+
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.UnprotectHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            byte[] metadata = File.ReadAllBytes(metadataPath);
+            File.WriteAllText(metadataPath, "{damaged", new UTF8Encoding(false));
+            _workspace.LoadHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            _workspace.SelectedHistory = _workspace.History.First(item => item.SnapshotId == snapshotId);
+            Check(_workspace.SelectedHistory.IsProtected == null && !_workspace.DeleteHistoryCommand.CanExecute() && !_workspace.ProtectHistoryCommand.CanExecute() && !_workspace.UnprotectHistoryCommand.CanExecute(), "元信息损坏时保护状态未知，禁止删除和编辑保护");
+            File.WriteAllBytes(metadataPath, metadata);
+            _workspace.LoadHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            _workspace.SelectedHistory = _workspace.History.First(item => item.SnapshotId == snapshotId);
+
+            _dialogs.Confirmations.Enqueue(true);
+            _workspace.DeleteHistoryCommand.Execute();
+            WaitForIdle(_workspace);
+            Check(!Directory.Exists(snapshotDirectory) && _workspace.History.All(item => item.SnapshotId != snapshotId) && _workspace.SelectedHistory == null && !_workspace.RestoreCommand.CanExecute(), "确认删除只移除所选历史并清除选择和恢复预览");
+            Check(sourceBefore.SequenceEqual(File.ReadAllBytes(sourcePath)), "手动删除历史不修改受管软件文件");
+            Check(_logger.Entries.Any(item => item.Contains("删除备份", StringComparison.Ordinal) && item.Contains(snapshotId.ToString("N"), StringComparison.Ordinal)), "删除成功记录操作日志及备份身份");
         }
 
         /// <summary>通过主窗口编辑回调保存 exe 排除规则，保持真实保存和上下文刷新链路。</summary>

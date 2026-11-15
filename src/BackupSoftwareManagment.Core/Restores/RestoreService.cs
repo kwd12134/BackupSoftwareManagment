@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -59,7 +60,7 @@ namespace BackupSoftwareManagment.Core.Restores
                 {
                     return Failed(gate.Message);
                 }
-                validation = _snapshots.InspectAssociatedProgram(profile, cancellationToken, out _, out _);
+                validation = _snapshots.InspectAssociatedProgram(profile, cancellationToken, readVersionAndHash: false, out _, out _);
                 if (!validation.IsValid)
                 {
                     return Failed(validation.Message);
@@ -100,7 +101,7 @@ namespace BackupSoftwareManagment.Core.Restores
                     {
                         throw new InvalidOperationException("准备恢复前快照时目标或历史内容发生变化，未开始恢复。");
                     }
-                    validation = _snapshots.InspectAssociatedProgram(profile, cancellationToken, out _, out _);
+                    validation = _snapshots.InspectAssociatedProgram(profile, cancellationToken, readVersionAndHash: false, out _, out _);
                     Require(validation);
                     journal.Status = RestoreJournalStatus.Applying;
                     RestoreJournalStorage.Write(directory, journal);
@@ -200,7 +201,7 @@ namespace BackupSoftwareManagment.Core.Restores
                     {
                         RestoreJournalStorage.WritePointer(PointerPath, new PendingRestorePointer { LibraryDirectory = library, OperationId = journal.OperationId });
                     }
-                    Require(_snapshots.InspectAssociatedProgram(journal.Profile, CancellationToken.None, out _, out _));
+                    Require(_snapshots.InspectAssociatedProgram(journal.Profile, CancellationToken.None, readVersionAndHash: false, out _, out _));
                     return Rollback(journal, directory, profiles, journal.Status == RestoreJournalStatus.Undoing, progress);
                 }
             }
@@ -255,7 +256,7 @@ namespace BackupSoftwareManagment.Core.Restores
                         return Failed("当前档案没有可以撤销的恢复记录。");
                     }
                     latest = LoadValidatedJournal(library, latestDirectory, latest.OperationId, profiles);
-                    Require(_snapshots.InspectAssociatedProgram(latest.Profile, cancellationToken, out _, out _));
+                    Require(_snapshots.InspectAssociatedProgram(latest.Profile, cancellationToken, readVersionAndHash: false, out _, out _));
                     VerifyBeforeImages(latest, latestDirectory);
                     VerifyAfter(latest);
                     RestorePlan current = PrepareSelection(library, profile, profiles, latest.SnapshotId, latest.Selection, cancellationToken, progress);
@@ -318,7 +319,7 @@ namespace BackupSoftwareManagment.Core.Restores
             return journal;
         }
 
-        /// <summary>保存受影响的现有文件，并通过大小、哈希和修改时间确认恢复前镜像完整。</summary>
+        /// <summary>按大小、哈希和修改时间核对并复制受影响的现有文件，再统一读回校验已刷盘的镜像。</summary>
         /// <param name="journal">已持久化的准备阶段事务。</param>
         /// <param name="directory">事务目录。</param>
         /// <param name="token">准备阶段取消请求。</param>
@@ -335,7 +336,11 @@ namespace BackupSoftwareManagment.Core.Restores
                     continue;
                 }
                 string source = ExistingTarget(journal.RootDirectory, entry.RelativePath, false);
-                CopyChecked(source, Path.Combine(before, index.ToString("D8")), entry.BeforeLength, entry.BeforeSha256, entry.BeforeLastWriteTimeUtc, token);
+                string destination = Path.Combine(before, index.ToString("D8"));
+                using (FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    CopyAndVerifySource(source, output, entry.BeforeLength, entry.BeforeSha256, entry.BeforeLastWriteTimeUtc, token);
+                }
                 progress?.Report(new BackupProgress { Message = "已保存恢复前文件：" + entry.RelativePath });
             }
             VerifyBeforeImages(journal, directory);
@@ -416,7 +421,7 @@ namespace BackupSoftwareManagment.Core.Restores
                 {
                     return new RestoreResult { Pending = true, Message = "恢复已完成，但待处理标记未能清理，请重新检查：" + reason, OperationDirectory = directory };
                 }
-                Require(_snapshots.InspectAssociatedProgram(journal.Profile, CancellationToken.None, out _, out _));
+                Require(_snapshots.InspectAssociatedProgram(journal.Profile, CancellationToken.None, readVersionAndHash: false, out _, out _));
                 RestoreResult rollback = Rollback(journal, directory, profiles, false, progress);
                 rollback.Message = "恢复失败：" + reason + "；" + rollback.Message;
                 rollback.Success = false;
@@ -606,7 +611,7 @@ namespace BackupSoftwareManagment.Core.Restores
             return pending;
         }
 
-        /// <summary>核对事务身份、当前档案、历史冻结范围和每项动作后才允许处理恢复记录。</summary>
+        /// <summary>定向读取事务引用的清单，核对事务身份、当前档案、历史冻结范围和每项动作。</summary>
         /// <param name="library">已规范化并持锁的备份库。</param>
         /// <param name="directory">已校验的事务目录。</param>
         /// <param name="operationId">指针或目录中的事务标识。</param>
@@ -637,20 +642,12 @@ namespace BackupSoftwareManagment.Core.Restores
             {
                 throw new InvalidOperationException("事务目标根目录与当前档案不一致。");
             }
-            SnapshotHistoryResult history = _snapshots.LoadHistory(library, current.Id);
-            SnapshotManifest? manifest = null;
-            foreach (SnapshotHistoryEntry entry in history.Entries)
-            {
-                if (entry.SnapshotId == journal.SnapshotId)
-                {
-                    manifest = entry.Manifest;
-                    break;
-                }
-            }
-            if (!history.Success || manifest == null)
+            ValidationResult history = _snapshots.ReadHistoryManifest(library, current.Id, journal.SnapshotId, out SnapshotManifest? selected);
+            if (!history.IsValid)
             {
                 throw new InvalidOperationException("无法核对本次恢复对应的历史清单，请保全事务及历史。");
             }
+            SnapshotManifest manifest = selected!;
             Require(_validator.PathValidator.ResolveLocalDirectory(manifest.SourceRoot, out string originalRoot));
             if (!string.Equals(root, originalRoot, StringComparison.OrdinalIgnoreCase))
             {
@@ -1003,7 +1000,7 @@ namespace BackupSoftwareManagment.Core.Restores
             }
         }
 
-        /// <summary>在独占持有目标句柄期间流式复制、刷盘并核对来源和临时文件内容。</summary>
+        /// <summary>核对复制来源并刷盘，再从独占的临时文件句柄读回并验证内容。</summary>
         /// <param name="source">已校验的来源文件。</param>
         /// <param name="output">由事务独占持有的临时文件句柄。</param>
         /// <param name="length">预期长度。</param>
@@ -1011,57 +1008,51 @@ namespace BackupSoftwareManagment.Core.Restores
         /// <param name="token">复制取消请求。</param>
         private static void CopyIntoTemporary(string source, FileStream output, long length, string hash, CancellationToken token)
         {
-            using FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (input.Length != length)
-            {
-                throw new InvalidOperationException("来源文件长度已经变化：" + source);
-            }
-            byte[] buffer = new byte[1024 * 128];
-            int read;
-            while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
-            {
-                token.ThrowIfCancellationRequested();
-                output.Write(buffer, 0, read);
-            }
-            output.Flush(true);
-            input.Position = 0;
+            CopyAndVerifySource(source, output, length, hash, null, token);
             output.Position = 0;
-            string sourceHash = Convert.ToHexString(SHA256.HashData(input));
             string outputHash = Convert.ToHexString(SHA256.HashData(output));
-            if (!string.Equals(sourceHash, hash, StringComparison.OrdinalIgnoreCase) || !string.Equals(outputHash, hash, StringComparison.OrdinalIgnoreCase))
+            if (output.Length != length || !string.Equals(outputHash, hash, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("复制内容与事务记录不一致：" + source);
+                throw new InvalidOperationException("恢复临时文件内容与事务记录不一致，来源：" + source);
             }
         }
 
-        /// <summary>在拒绝源文件写入的共享模式下复制、刷盘并核对两侧内容版本。</summary>
+        /// <summary>以禁止写入的方式打开源文件，复制时计算哈希，核对预期版本后将输出刷盘。</summary>
         /// <param name="source">源文件路径。</param>
-        /// <param name="destination">必须不存在的目标文件路径。</param>
+        /// <param name="output">由调用方持有的空文件句柄；调用方负责读回复核。</param>
         /// <param name="length">预期长度。</param>
         /// <param name="hash">预期 SHA-256。</param>
         /// <param name="timestamp">非空时也检查源修改时间。</param>
         /// <param name="token">复制期间的取消请求。</param>
-        /// <param name="existingDestination">是否使用刚由本事务创建的空临时文件。</param>
-        private static void CopyChecked(string source, string destination, long length, string hash, DateTime? timestamp, CancellationToken token, bool existingDestination = false)
+        private static void CopyAndVerifySource(string source, FileStream output, long length, string hash, DateTime? timestamp, CancellationToken token)
         {
-            using (FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (FileStream output = new FileStream(destination, existingDestination ? FileMode.Open : FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            const int bufferLength = 128 * 1024;
+            using FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length != length || timestamp.HasValue && File.GetLastWriteTimeUtc(input.SafeFileHandle) != timestamp.Value)
             {
-                if (input.Length != length || timestamp.HasValue && File.GetLastWriteTimeUtc(source) != timestamp.Value)
-                {
-                    throw new InvalidOperationException("文件在操作前发生变化：" + source);
-                }
-                byte[] buffer = new byte[1024 * 128];
+                throw new InvalidOperationException("文件在操作前发生变化：" + source);
+            }
+            using IncrementalHash sourceHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferLength);
+            try
+            {
                 int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+                while ((read = input.Read(buffer, 0, bufferLength)) != 0)
                 {
                     token.ThrowIfCancellationRequested();
+                    sourceHash.AppendData(buffer, 0, read);
                     output.Write(buffer, 0, read);
                 }
-                output.Flush(true);
             }
-            CheckFile(source, length, hash);
-            CheckFile(destination, length, hash);
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+            if (!string.Equals(Convert.ToHexString(sourceHash.GetHashAndReset()), hash, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("来源文件哈希与事务记录不一致：" + source);
+            }
+            output.Flush(true);
         }
 
         /// <summary>以共享读取方式检查一个文件的长度和内容哈希。</summary>

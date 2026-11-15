@@ -62,7 +62,7 @@ namespace BackupSoftwareManagment.Core.Restores
             return PrepareCore(libraryDirectory, profile, profiles, snapshotId, frozen, cancellationToken, progress);
         }
 
-        /// <summary>按旧版完整范围或显式选区只读计算恢复计划；不修改输入档案、历史或目标。</summary>
+        /// <summary>定向读取选中的历史清单并校验载荷，按旧版完整范围或显式选区只读计算恢复计划。</summary>
         /// <param name="libraryDirectory">现有备份库。</param>
         /// <param name="profile">所选软件档案。</param>
         /// <param name="profiles">完整档案集合。</param>
@@ -98,26 +98,10 @@ namespace BackupSoftwareManagment.Core.Restores
                 return plan;
             }
 
-            SnapshotHistoryResult history = _snapshots.LoadHistory(library, profile.Id);
-            if (!history.Success)
+            validation = _snapshots.ReadHistoryManifest(library, profile.Id, snapshotId, out SnapshotManifest? selected);
+            if (!validation.IsValid)
             {
-                plan.Message = history.Message;
-                return plan;
-            }
-
-            SnapshotHistoryEntry? selected = null;
-            foreach (SnapshotHistoryEntry entry in history.Entries)
-            {
-                if (entry.SnapshotId == snapshotId)
-                {
-                    selected = entry;
-                    break;
-                }
-            }
-
-            if (selected?.Manifest == null)
-            {
-                plan.Message = selected == null ? "未找到所选备份历史。" : selected.Status;
+                plan.Message = validation.Message;
                 return plan;
             }
 
@@ -129,7 +113,8 @@ namespace BackupSoftwareManagment.Core.Restores
             }
 
             SnapshotManifest manifest = verify.VerifiedManifest!;
-            if (!string.Equals(JsonSerializer.Serialize(selected.Manifest), JsonSerializer.Serialize(manifest), StringComparison.Ordinal))
+            string snapshotFingerprint = RestorePlan.ComputeSnapshotFingerprint(manifest);
+            if (snapshotFingerprint != RestorePlan.ComputeSnapshotFingerprint(selected!))
             {
                 plan.Message = "备份清单在预览期间发生变化，请重新加载历史后再试。";
                 return plan;
@@ -375,7 +360,7 @@ namespace BackupSoftwareManagment.Core.Restores
             plan.RootDirectory = current.RootDirectory;
             plan.SnapshotDirectory = verify.SnapshotDirectory!;
             plan.ProfileFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(current)));
-            plan.SnapshotFingerprint = RestorePlan.ComputeSnapshotFingerprint(manifest);
+            plan.SnapshotFingerprint = snapshotFingerprint;
             plan.Entries = new List<RestorePlanEntry>(result.Values);
             plan.Entries.AddRange(removedDirectories);
             plan.Success = true;

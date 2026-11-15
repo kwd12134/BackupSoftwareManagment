@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -13,8 +14,8 @@ using BackupSoftwareManagment.Core.Restores;
 
 namespace BackupSoftwareManagment.Core.Backups
 {
-    /// <summary>创建文件快照并只读枚举和校验历史；不恢复文件、不修改受管软件，也不维护现场验证标记。</summary>
-    public sealed class SnapshotService
+    /// <summary>创建、检查和维护文件快照；不恢复文件、不修改受管软件，也不维护现场验证标记。</summary>
+    public sealed partial class SnapshotService
     {
         private readonly ScopeScanner _scanner;
         private readonly BackupLibraryValidator _libraryValidator;
@@ -71,7 +72,7 @@ namespace BackupSoftwareManagment.Core.Backups
                     return new BackupResult { Message = gate.Message };
                 }
 
-                validation = InspectAssociatedProgram(frozen.Profile, cancellationToken, out string? executableVersion, out string? executableHash);
+                validation = InspectAssociatedProgram(frozen.Profile, cancellationToken, readVersionAndHash: true, out string? executableVersion, out string? executableHash);
                 if (!validation.IsValid)
                 {
                     return new BackupResult { Message = validation.Message };
@@ -153,7 +154,7 @@ namespace BackupSoftwareManagment.Core.Backups
                     return new BackupResult { Message = "复制期间源文件集合或内容发生变化，本次暂存保留但不会成为正式备份。", SnapshotDirectory = staging };
                 }
 
-                validation = InspectAssociatedProgram(frozen.Profile, cancellationToken, out string? finalVersion, out string? finalHash);
+                validation = InspectAssociatedProgram(frozen.Profile, cancellationToken, readVersionAndHash: true, out string? finalVersion, out string? finalHash);
                 if (!validation.IsValid || finalVersion != executableVersion || finalHash != executableHash)
                 {
                     return new BackupResult { Message = validation.IsValid ? "关联程序在备份期间发生变化，本次未提交。" : validation.Message, SnapshotDirectory = staging };
@@ -168,7 +169,7 @@ namespace BackupSoftwareManagment.Core.Backups
 
                 WriteDurable(Path.Combine(staging, "manifest.json"), manifestBytes, FileMode.CreateNew);
                 WriteDurable(Path.Combine(staging, "metadata.json"), metadataBytes, FileMode.CreateNew);
-                if (!_reader.TryRead(staging, manifest.ProfileId, snapshotId, out _, out _, out reason))
+                if (!_reader.TryRead(staging, manifest.ProfileId, snapshotId, includeRevision: false, out _, out _, out _, out reason))
                 {
                     return new BackupResult { Message = "暂存清单校验失败：" + reason, SnapshotDirectory = staging };
                 }
@@ -242,7 +243,7 @@ namespace BackupSoftwareManagment.Core.Backups
                     continue;
                 }
 
-                if (!_reader.TryRead(snapshotDirectory, profileId, snapshotId, out SnapshotManifest? manifest, out SnapshotMetadata? metadata, out string reason))
+                if (!_reader.TryRead(snapshotDirectory, profileId, snapshotId, includeRevision: true, out SnapshotManifest? manifest, out SnapshotMetadata? metadata, out string revision, out string reason))
                 {
                     entry.Status = "损坏：" + reason;
                     continue;
@@ -251,6 +252,8 @@ namespace BackupSoftwareManagment.Core.Backups
                 entry.Manifest = manifest;
                 entry.CreatedUtc = manifest!.CreatedUtc;
                 entry.Notes = metadata!.Notes;
+                entry.IsProtected = metadata.IsProtected;
+                entry.Revision = revision;
                 entry.FileCount = manifest.Files.Count;
                 foreach (SnapshotFile file in manifest.Files)
                 {
@@ -278,6 +281,24 @@ namespace BackupSoftwareManagment.Core.Backups
             return result;
         }
 
+        /// <summary>只读读取指定历史的冻结清单及元信息，校验其身份和格式，不枚举同档案的其他历史。</summary>
+        /// <param name="libraryDirectory">现有本地备份库。</param>
+        /// <param name="profileId">所属档案 ID。</param>
+        /// <param name="snapshotId">需要读取的快照 ID。</param>
+        /// <param name="manifest">成功时为有效冻结清单，失败时为 null。</param>
+        /// <returns>只读校验结果，不校验 payload，技术访问异常交由调用层处理。</returns>
+        internal ValidationResult ReadHistoryManifest(string libraryDirectory, Guid profileId, Guid snapshotId, out SnapshotManifest? manifest)
+        {
+            manifest = null;
+            ValidationResult validation = ResolveHistorySnapshot(libraryDirectory, profileId, snapshotId, out string snapshotDirectory);
+            if (!validation.IsValid)
+            {
+                return validation;
+            }
+
+            return _reader.TryRead(snapshotDirectory, profileId, snapshotId, includeRevision: false, out manifest, out _, out _, out string reason) ? ValidationResult.Valid() : ValidationResult.Invalid("损坏：" + reason);
+        }
+
         /// <summary>只读检查正式快照身份、清单与全部 payload 的集合、大小和哈希，不修改现场验证标记。</summary>
         /// <param name="libraryDirectory">现有本地备份库。</param>
         /// <param name="profileId">所属档案 ID。</param>
@@ -288,19 +309,13 @@ namespace BackupSoftwareManagment.Core.Backups
         public BackupResult Verify(string libraryDirectory, Guid profileId, Guid snapshotId, CancellationToken cancellationToken, IProgress<BackupProgress>? progress = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ValidationResult validation = _libraryValidator.Validate(libraryDirectory, Array.Empty<SoftwareProfile>(), out string library);
-            if (!validation.IsValid || profileId == Guid.Empty || snapshotId == Guid.Empty)
-            {
-                return new BackupResult { Message = validation.IsValid ? "快照或档案 ID 无效。" : validation.Message };
-            }
-
-            validation = _paths.Resolve(library, Path.Combine("snapshots", profileId.ToString("N"), snapshotId.ToString("N")), true, out string snapshotDirectory);
+            ValidationResult validation = ResolveHistorySnapshot(libraryDirectory, profileId, snapshotId, out string snapshotDirectory);
             if (!validation.IsValid)
             {
                 return new BackupResult { Message = validation.Message };
             }
 
-            if (!_reader.TryRead(snapshotDirectory, profileId, snapshotId, out SnapshotManifest? manifest, out _, out string reason))
+            if (!_reader.TryRead(snapshotDirectory, profileId, snapshotId, includeRevision: false, out SnapshotManifest? manifest, out _, out _, out string reason))
             {
                 return new BackupResult { Message = reason, SnapshotDirectory = snapshotDirectory };
             }
@@ -542,13 +557,14 @@ namespace BackupSoftwareManagment.Core.Backups
             }
         }
 
-        /// <summary>检查同名候选进程的实际完整路径，并在程序未运行时只读记录其文件版本和哈希。</summary>
+        /// <summary>检查同名候选进程的实际路径及关联文件的读访问；备份可进一步读取文件版本和哈希。</summary>
         /// <param name="profile">冻结的软件档案。</param>
         /// <param name="cancellationToken">取消检查请求。</param>
-        /// <param name="version">已关联程序的文件版本；未关联时为 null。</param>
-        /// <param name="hash">已关联程序的 SHA-256；未关联时为 null。</param>
+        /// <param name="readVersionAndHash">创建备份时为 true；恢复只需确认文件可读且程序已退出。</param>
+        /// <param name="version">请求读取且已关联时返回文件版本，否则为 null。</param>
+        /// <param name="hash">请求读取且已关联时返回 SHA-256，否则为 null。</param>
         /// <returns>已退出或未关联时通过，候选进程无法检查时阻断。</returns>
-        internal ValidationResult InspectAssociatedProgram(SoftwareProfile profile, CancellationToken cancellationToken, out string? version, out string? hash)
+        internal ValidationResult InspectAssociatedProgram(SoftwareProfile profile, CancellationToken cancellationToken, bool readVersionAndHash, out string? version, out string? hash)
         {
             version = null;
             hash = null;
@@ -615,8 +631,12 @@ namespace BackupSoftwareManagment.Core.Backups
             }
 
             using FileStream source = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-            version = FileVersionInfo.GetVersionInfo(executable).FileVersion ?? "未提供文件版本";
-            hash = HashStream(source, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (readVersionAndHash)
+            {
+                version = FileVersionInfo.GetVersionInfo(executable).FileVersion ?? "未提供文件版本";
+                hash = HashStream(source, cancellationToken);
+            }
             return ValidationResult.Valid();
         }
 
@@ -781,23 +801,30 @@ namespace BackupSoftwareManagment.Core.Backups
             return new BackupResult { Success = true, Message = "文件集合、大小和哈希校验通过；现场可用性尚未验证。" };
         }
 
-        /// <summary>按块读取流并计算 SHA-256，在每次读取之间响应取消，不关闭调用方的流。</summary>
+        /// <summary>复用缓冲区按块计算 SHA-256，在每次读取之间响应取消，不关闭调用方的流。</summary>
         /// <param name="stream">处于待校验起点的只读流。</param>
         /// <param name="cancellationToken">取消请求。</param>
         /// <returns>完整内容的大写十六进制 SHA-256。</returns>
         private static string HashStream(Stream stream, CancellationToken cancellationToken)
         {
+            const int bufferLength = 64 * 1024;
             using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = new byte[64 * 1024];
-            int count;
-            while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferLength);
+            try
             {
+                int count;
+                while ((count = stream.Read(buffer, 0, bufferLength)) != 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    hash.AppendData(buffer, 0, count);
+                }
                 cancellationToken.ThrowIfCancellationRequested();
-                hash.AppendData(buffer, 0, count);
+                return Convert.ToHexString(hash.GetHashAndReset());
             }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            return Convert.ToHexString(hash.GetHashAndReset());
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         /// <summary>写入本次库内元文件并请求刷盘，不将未完成目录加入正式历史。</summary>
@@ -809,6 +836,24 @@ namespace BackupSoftwareManagment.Core.Backups
             using FileStream stream = new FileStream(path, mode, FileAccess.Write, FileShare.None);
             stream.Write(content);
             stream.Flush(true);
+        }
+
+        /// <summary>按档案和快照 ID 解析正式快照目录，验证备份库及实际路径边界。</summary>
+        /// <param name="libraryDirectory">现有本地备份库。</param>
+        /// <param name="profileId">所属档案 ID。</param>
+        /// <param name="snapshotId">正式快照 ID。</param>
+        /// <param name="snapshotDirectory">成功时为实际快照目录。</param>
+        /// <returns>备份库、标识及快照实体的验证结果，不创建目录。</returns>
+        private ValidationResult ResolveHistorySnapshot(string libraryDirectory, Guid profileId, Guid snapshotId, out string snapshotDirectory)
+        {
+            snapshotDirectory = string.Empty;
+            ValidationResult validation = _libraryValidator.Validate(libraryDirectory, Array.Empty<SoftwareProfile>(), out string library);
+            if (!validation.IsValid || profileId == Guid.Empty || snapshotId == Guid.Empty)
+            {
+                return validation.IsValid ? ValidationResult.Invalid("快照或档案 ID 无效。") : validation;
+            }
+
+            return _paths.Resolve(library, Path.Combine("snapshots", profileId.ToString("N"), snapshotId.ToString("N")), true, out snapshotDirectory);
         }
 
         /// <summary>按创建时间倒序排列历史，时间相同时按快照 ID 保持稳定顺序。</summary>

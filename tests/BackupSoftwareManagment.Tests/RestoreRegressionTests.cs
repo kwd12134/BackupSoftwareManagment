@@ -75,6 +75,7 @@ namespace BackupSoftwareManagment.Tests
             VerifyTemporaryNameCollision();
             VerifyNativeFailureAfterMutation();
             VerifyBeforeImageFailure();
+            VerifyPayloadChangeBeforeCopy();
             VerifyUnchangedFilesInBeforeSnapshot();
             VerifyCancellationRollback();
             VerifyAddedAndRemovedRollback();
@@ -963,6 +964,30 @@ namespace BackupSoftwareManagment.Tests
             Check(Read(fixture.Root, @"Config\settings.cfg") == "恢复前配置" && Read(fixture.Root, @"Config\recipe.cfg") == "恢复前配方", "恢复前快照损坏时目标字节保持不变");
         }
 
+        /// <summary>预检之后篡改载荷而保留其长度和修改时间，验证复制时的哈希仍能阻止覆盖。</summary>
+        private void VerifyPayloadChangeBeforeCopy()
+        {
+            Fixture fixture = CreateFixture("payload-changed-before-copy");
+            const string relative = @"Config\settings.cfg";
+            Write(fixture.Root, relative, "恢复前配置");
+            RestorePlan plan = Prepare(fixture);
+            Check(plan.Success && HasAction(plan, relative, RestoreAction.Replace), "载荷复制前变化场景生成覆盖计划：" + plan.Message);
+            string payload = Path.Combine(fixture.SnapshotDirectory, "payload", relative);
+            byte[] original = File.ReadAllBytes(payload);
+            DateTime timestamp = File.GetLastWriteTimeUtc(payload);
+            DamagePayloadBeforeCopyProgress progress = new DamagePayloadBeforeCopyProgress(payload, relative);
+            RestoreResult result = fixture.Restores.Execute(fixture.Library, fixture.Profile, fixture.Profiles, plan, CancellationToken.None, progress);
+            Check(progress.Triggered && !result.Success, "历史文件等长变化仍阻止覆盖：" + result.Message);
+            Check(Read(fixture.Root, relative) == "恢复前配置", "载荷复制校验失败时原配置保持不变");
+            File.WriteAllBytes(payload, original);
+            File.SetLastWriteTimeUtc(payload, timestamp);
+            if (result.Pending)
+            {
+                RestoreResult retried = fixture.Restores.RollbackPending(fixture.Profiles);
+                Check(retried.RolledBack && !retried.Pending, "载荷复原后可完成原事务还原：" + retried.Message);
+            }
+        }
+
         /// <summary>完整恢复前快照保全内容相同的文件以及需要覆盖的文件。</summary>
         private void VerifyUnchangedFilesInBeforeSnapshot()
         {
@@ -1044,11 +1069,15 @@ namespace BackupSoftwareManagment.Tests
             Check(plan.Success, "撤销场景生成恢复预览：" + plan.Message);
             RestoreResult restored = fixture.Restores.Execute(fixture.Library, fixture.Profile, fixture.Profiles, plan, CancellationToken.None);
             Check(restored.Success, "撤销场景先完成真实恢复：" + restored.Message);
+            SnapshotHistoryEntry history = fixture.Snapshots.LoadHistory(fixture.Library, fixture.Profile.Id).Entries[0];
+            BackupResult blockedDelete = fixture.Snapshots.Delete(fixture.Library, fixture.Profile.Id, fixture.SnapshotId, false, history.Revision, fixture.Profiles);
+            Check(!blockedDelete.Success && Directory.Exists(fixture.SnapshotDirectory), "可撤销恢复依赖的快照不能删除");
             RestoreResult undone = fixture.Restores.UndoLast(fixture.Library, fixture.Profile, fixture.Profiles, CancellationToken.None);
             Check(undone.Success && !undone.Pending, "已完成恢复可撤销：" + undone.Message);
             Check(Read(fixture.Root, @"Config\settings.cfg") == "撤销时应找回的配置", "撤销找回覆盖前配置");
             Check(!File.Exists(Path.Combine(fixture.Root, @"Config\recipe.cfg")), "撤销移除恢复时补回的文件");
             Check(Read(fixture.Root, @"Config\extra.cfg") == "撤销时应找回的新增文件", "撤销找回恢复时移出的文件");
+            Check(fixture.Snapshots.Delete(fixture.Library, fixture.Profile.Id, fixture.SnapshotId, false, history.Revision, fixture.Profiles).Success, "恢复撤销完成后不再引用时允许删除快照");
         }
 
         /// <summary>恢复后目标又被外部修改时阻止撤销，不覆盖新变化。</summary>
@@ -1716,6 +1745,40 @@ namespace BackupSoftwareManagment.Tests
                 string parent = System.IO.Path.GetDirectoryName(relative) ?? string.Empty;
                 Path = System.IO.Path.Combine(_root, parent, name);
                 File.WriteAllText(Path, "其他程序创建的文件", new UTF8Encoding(false));
+                Triggered = true;
+            }
+        }
+
+        /// <summary>在文件级预检后、复制前注入等长字节变化。</summary>
+        private sealed class DamagePayloadBeforeCopyProgress : IProgress<BackupProgress>
+        {
+            private readonly string _path;
+            private readonly string _relative;
+
+            /// <summary>记录要破坏的隔离载荷文件和对应进度路径。</summary>
+            /// <param name="path">隔离库内载荷文件路径。</param>
+            /// <param name="relative">事务进度消息中的目标相对路径。</param>
+            internal DamagePayloadBeforeCopyProgress(string path, string relative)
+            {
+                _path = path;
+                _relative = relative;
+            }
+
+            internal bool Triggered { get; private set; }
+
+            /// <summary>首次创建目标临时文件时改写一个字节，保留载荷的修改时间。</summary>
+            /// <param name="value">同步事务进度。</param>
+            public void Report(BackupProgress value)
+            {
+                if (Triggered || value.Message != "已创建临时文件：" + _relative)
+                {
+                    return;
+                }
+                DateTime timestamp = File.GetLastWriteTimeUtc(_path);
+                byte[] bytes = File.ReadAllBytes(_path);
+                bytes[0] ^= 1;
+                File.WriteAllBytes(_path, bytes);
+                File.SetLastWriteTimeUtc(_path, timestamp);
                 Triggered = true;
             }
         }

@@ -25,6 +25,10 @@ namespace BackupSoftwareManagment.Core.Backups
         public DateTime CreatedUtc { get; set; }
         /// <summary>获取或设置历史备注。</summary>
         public string Notes { get; set; } = string.Empty;
+        /// <summary>获取或设置重要保护状态；清单或元信息损坏无法确认时为 null。</summary>
+        public bool? IsProtected { get; set; }
+        /// <summary>获取或设置用户看到的清单及元信息版本，用于阻止误操作已变化的历史。</summary>
+        public string Revision { get; set; } = string.Empty;
         /// <summary>获取或设置文件数。</summary>
         public int FileCount { get; set; }
         /// <summary>获取或设置总字节数。</summary>

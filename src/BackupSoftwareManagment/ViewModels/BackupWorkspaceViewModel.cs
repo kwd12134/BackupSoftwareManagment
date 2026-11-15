@@ -31,6 +31,8 @@ namespace BackupSoftwareManagment.ViewModels
         private readonly RestoreService _restoreService;
         private readonly IUserDialogs _dialogs;
         private readonly IApplicationLogger _logger;
+        private readonly WorkspaceCollection<SnapshotHistoryEntry> _history = new WorkspaceCollection<SnapshotHistoryEntry>();
+        private readonly WorkspaceCollection<RestoreSelectionItemViewModel> _restoreSelectionItems = new WorkspaceCollection<RestoreSelectionItemViewModel>();
         private IReadOnlyList<SoftwareProfile> _profiles = Array.Empty<SoftwareProfile>();
         private SoftwareProfile? _profile;
         private ScopeScanResult? _preview;
@@ -40,8 +42,10 @@ namespace BackupSoftwareManagment.ViewModels
         private string _settingsRevision = string.Empty;
         private string _message = "请选择软件档案和备份库，再预览实际范围。";
         private string _restoreOutcome = string.Empty;
+        private string _historyManagementMessage = string.Empty;
         private string _notes = string.Empty;
         private string _restorePathSearch = string.Empty;
+        private string _normalizedRestorePathSearch = string.Empty;
         private bool _settingsAvailable;
         private bool _catalogAvailable;
         private bool _isBusy;
@@ -57,6 +61,9 @@ namespace BackupSoftwareManagment.ViewModels
         private DelegateCommand? _CreateBackupCommand;
         private DelegateCommand? _LoadHistoryCommand;
         private DelegateCommand? _VerifyCommand;
+        private DelegateCommand? _ProtectHistoryCommand;
+        private DelegateCommand? _UnprotectHistoryCommand;
+        private DelegateCommand? _DeleteHistoryCommand;
         private DelegateCommand? _CancelCommand;
         private DelegateCommand? _PreviewRestoreCommand;
         private DelegateCommand? _RestoreCommand;
@@ -98,6 +105,8 @@ namespace BackupSoftwareManagment.ViewModels
         public string Message { get => _message; private set => SetProperty(ref _message, value); }
         /// <summary>获取本次运行中最近一次恢复、撤销或中断处理的结果及其对象。</summary>
         public string RestoreOutcome { get => _restoreOutcome; private set => SetProperty(ref _restoreOutcome, value); }
+        /// <summary>获取当前档案最近一次历史保护或删除的结果。</summary>
+        public string HistoryManagementMessage { get => _historyManagementMessage; private set => SetProperty(ref _historyManagementMessage, value); }
         /// <summary>获取或设置新备份备注。</summary>
         public string Notes { get => _notes; set => SetProperty(ref _notes, value); }
         /// <summary>获取任务是否运行；主窗口据此禁用档案变更和选择。</summary>
@@ -123,7 +132,7 @@ namespace BackupSoftwareManagment.ViewModels
         /// <summary>获取历史恢复预览的逐项差异。</summary>
         public ObservableCollection<RestorePlanEntry> RestoreEntries { get; } = new ObservableCollection<RestorePlanEntry>();
         /// <summary>获取所选历史中可供勾选的文件和目录。</summary>
-        public ObservableCollection<RestoreSelectionItemViewModel> RestoreSelectionItems { get; } = new ObservableCollection<RestoreSelectionItemViewModel>();
+        public ObservableCollection<RestoreSelectionItemViewModel> RestoreSelectionItems => _restoreSelectionItems;
         /// <summary>获取仅用于显示的历史文件筛选视图，不改变实际恢复范围。</summary>
         public ICollectionView RestoreSelectionView { get; }
         /// <summary>获取或设置历史相对路径的搜索文字，搜索不会改变勾选或恢复预览。</summary>
@@ -132,21 +141,37 @@ namespace BackupSoftwareManagment.ViewModels
             get => _restorePathSearch;
             set
             {
-                if (SetProperty(ref _restorePathSearch, value))
+                if (UpdateRestorePathSearch(value))
                 {
                     RestoreSelectionView.Refresh();
                 }
             }
         }
 
-        /// <summary>判断历史条目路径是否包含搜索文字；搜索使用 Windows 路径分隔符且忽略大小写。</summary>
+        /// <summary>更新搜索文字及用于匹配的值；由调用方决定何时刷新文件视图。</summary>
+        /// <param name="value">输入框中的搜索文字。</param>
+        /// <returns>文字发生变化时为 true。</returns>
+        private bool UpdateRestorePathSearch(string value)
+        {
+            if (_restorePathSearch == value)
+            {
+                return false;
+            }
+            _normalizedRestorePathSearch = value.Trim().Replace('/', '\\');
+            return SetProperty(ref _restorePathSearch, value, nameof(RestorePathSearch));
+        }
+
+        /// <summary>使用已规范化的搜索文字筛选历史路径，比较时忽略大小写。</summary>
         /// <param name="value">历史文件或目录条目。</param>
         /// <returns>搜索为空或相对路径包含搜索文字时返回 true。</returns>
         private bool MatchesRestorePath(object value)
         {
             RestoreSelectionItemViewModel item = (RestoreSelectionItemViewModel)value;
-            string search = _restorePathSearch.Trim().Replace('/', '\\');
-            return search.Length == 0 || item.DisplayPath.Contains(search, StringComparison.OrdinalIgnoreCase) || item.RelativePath.Contains(search, StringComparison.OrdinalIgnoreCase);
+            if (_normalizedRestorePathSearch.Length == 0 || item.RelativePath.Contains(_normalizedRestorePathSearch, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return item.RelativePath == "." && item.DisplayPath.Contains(_normalizedRestorePathSearch, StringComparison.OrdinalIgnoreCase);
         }
         /// <summary>获取用户明确勾选的恢复范围及包含的历史文件数量。</summary>
         public string RestoreSelectionSummary
@@ -181,7 +206,7 @@ namespace BackupSoftwareManagment.ViewModels
         /// <summary>获取实际范围条目；目录排除不会展开其子树。</summary>
         public ObservableCollection<ScopeEntry> PreviewEntries { get; } = new ObservableCollection<ScopeEntry>();
         /// <summary>获取独立清单构建的只读历史列表。</summary>
-        public ObservableCollection<SnapshotHistoryEntry> History { get; } = new ObservableCollection<SnapshotHistoryEntry>();
+        public ObservableCollection<SnapshotHistoryEntry> History => _history;
         /// <summary>获取或设置当前查看的快照。</summary>
         public SnapshotHistoryEntry? SelectedHistory
         {
@@ -190,7 +215,7 @@ namespace BackupSoftwareManagment.ViewModels
             {
                 if (SetProperty(ref _selectedHistory, value))
                 {
-                    RestorePathSearch = string.Empty;
+                    UpdateRestorePathSearch(string.Empty);
                     RaisePropertyChanged(nameof(HistoryDetails));
                     RaisePropertyChanged(nameof(SelectedHistoryIdentity));
                     RaisePropertyChanged(nameof(SelectedHistoryInfo));
@@ -233,7 +258,8 @@ namespace BackupSoftwareManagment.ViewModels
                     return "状态：" + selected.Status;
                 }
                 string notes = string.IsNullOrWhiteSpace(selected.Notes) ? "无备注" : string.Join(" ", selected.Notes.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-                return $"备注：{notes}  |  文件：{selected.FileCount} 个  |  状态：{selected.Status}";
+                string protection = selected.IsProtected == true ? "已保护" : selected.IsProtected == false ? "未保护" : "保护状态未知";
+                return $"备注：{notes}  |  文件：{selected.FileCount} 个  |  {protection}  |  状态：{selected.Status}";
             }
         }
         /// <summary>获取所选快照的冻结范围及其与当前档案的文本差异说明。</summary>
@@ -270,6 +296,12 @@ namespace BackupSoftwareManagment.ViewModels
         public DelegateCommand LoadHistoryCommand => _LoadHistoryCommand ?? (_LoadHistoryCommand = new DelegateCommand(ExecuteLoadHistoryCommand, CanReadHistory));
         /// <summary>获取完整性检查命令，不更改人工验证状态。</summary>
         public DelegateCommand VerifyCommand => _VerifyCommand ?? (_VerifyCommand = new DelegateCommand(ExecuteVerifyCommand, CanVerify));
+        /// <summary>获取将所选备份标为重要并保护的命令。</summary>
+        public DelegateCommand ProtectHistoryCommand => _ProtectHistoryCommand ?? (_ProtectHistoryCommand = new DelegateCommand(ExecuteProtectHistoryCommand, CanProtectHistory));
+        /// <summary>获取解除所选重要备份保护的命令。</summary>
+        public DelegateCommand UnprotectHistoryCommand => _UnprotectHistoryCommand ?? (_UnprotectHistoryCommand = new DelegateCommand(ExecuteUnprotectHistoryCommand, CanUnprotectHistory));
+        /// <summary>获取确认后删除所选未保护备份的命令。</summary>
+        public DelegateCommand DeleteHistoryCommand => _DeleteHistoryCommand ?? (_DeleteHistoryCommand = new DelegateCommand(ExecuteDeleteHistoryCommand, CanDeleteHistory));
         /// <summary>获取请求取消当前文件任务的命令。</summary>
         public DelegateCommand CancelCommand => _CancelCommand ?? (_CancelCommand = new DelegateCommand(ExecuteCancelCommand, CanCancel));
         /// <summary>获取检查历史快照并生成恢复差异的命令。</summary>
@@ -382,6 +414,24 @@ namespace BackupSoftwareManagment.ViewModels
         private bool CanVerify()
         {
             return CanReadHistory() && SelectedHistory?.Manifest != null;
+        }
+        /// <summary>判断是否允许保护有效且当前未保护的备份。</summary>
+        /// <returns>上下文可靠、没有待处理恢复且保护状态为未保护时返回 true。</returns>
+        private bool CanProtectHistory()
+        {
+            return CanVerify() && _catalogAvailable && !_hasPendingRestore && SelectedHistory!.IsProtected == false;
+        }
+        /// <summary>判断是否允许解除有效备份的重要保护。</summary>
+        /// <returns>上下文可靠、没有待处理恢复且保护状态为已保护时返回 true。</returns>
+        private bool CanUnprotectHistory()
+        {
+            return CanVerify() && _catalogAvailable && !_hasPendingRestore && SelectedHistory!.IsProtected == true;
+        }
+        /// <summary>判断是否允许请求删除所选未保护的有效备份，实际依赖和保护状态由核心再次校验。</summary>
+        /// <returns>可以请求删除时返回 true。</returns>
+        private bool CanDeleteHistory()
+        {
+            return CanProtectHistory();
         }
         /// <summary>判定是否有尚未收到取消请求的任务。</summary>
         /// <returns>运行中且尚未取消时为 true。</returns>
@@ -581,6 +631,137 @@ namespace BackupSoftwareManagment.ViewModels
             finally
             {
                 EndTask();
+            }
+        }
+
+        /// <summary>将所选备份标记为重要并请求核心服务持久化保护状态。</summary>
+        private void ExecuteProtectHistoryCommand()
+        {
+            ExecuteSetHistoryProtection(true);
+        }
+
+        /// <summary>确认后解除所选重要备份保护，允许之后手动删除。</summary>
+        private void ExecuteUnprotectHistoryCommand()
+        {
+            SnapshotHistoryEntry selected = SelectedHistory!;
+            if (!_dialogs.Confirm($"{DescribeHistoryForManagement(selected)}\n\n解除后该备份可被手动删除。确认解除重要保护？", "解除重要保护"))
+            {
+                return;
+            }
+            ExecuteSetHistoryProtection(false);
+        }
+
+        /// <summary>更新选中备份保护状态，并重新读取历史以避免显示过期保护状态。</summary>
+        /// <param name="protect">true 标记重要备份，false 解除保护。</param>
+        private async void ExecuteSetHistoryProtection(bool protect)
+        {
+            SnapshotHistoryEntry selected = SelectedHistory!;
+            string library = LibraryDirectory;
+            IReadOnlyList<SoftwareProfile> profiles = _profiles;
+            string operation = protect ? "标记重要备份" : "解除重要保护";
+            try
+            {
+                BeginTask($"正在{operation}……", false);
+                BackupResult result = await Task.Run(() => _snapshots.SetProtection(library, selected.ProfileId, selected.SnapshotId, !protect, protect, selected.Revision, profiles));
+                SnapshotHistoryResult history = await Task.Run(() => _snapshots.LoadHistory(library, selected.ProfileId));
+                ApplyManagedHistory(history, selected.SnapshotId, true);
+                HistoryManagementMessage = $"{operation}（备份 {selected.SnapshotId:N}）：{result.Message}" + (history.Success ? string.Empty : "；历史刷新失败：" + history.Message);
+                Message = HistoryManagementMessage;
+                if (result.Success)
+                {
+                    _logger.WriteLogModify($"{operation}：{selected.SnapshotId:N}；备份库：{library}；{result.Message}");
+                }
+                else
+                {
+                    _logger.WriteLogWarn($"{operation}未完成：{selected.SnapshotId:N}；备份库：{library}；{result.Message}");
+                }
+            }
+            catch (Exception exception)
+            {
+                History.Clear();
+                SelectedHistory = null;
+                _logger.WriteLogError($"{operation}异常：{selected.SnapshotId:N}；备份库：{library}", exception);
+                HistoryManagementMessage = $"{operation}未能确认结果，请重新加载历史：{exception.Message}";
+                Message = HistoryManagementMessage;
+            }
+            finally
+            {
+                RefreshPendingRestore();
+                EndTask();
+            }
+        }
+
+        /// <summary>确认不可撤销操作后删除所选未保护历史，并重载列表。</summary>
+        private async void ExecuteDeleteHistoryCommand()
+        {
+            SnapshotHistoryEntry selected = SelectedHistory!;
+            string library = LibraryDirectory;
+            IReadOnlyList<SoftwareProfile> profiles = _profiles;
+            if (!_dialogs.Confirm($"{DescribeHistoryForManagement(selected)}\n\n删除备份历史不可撤销。此操作只删除所选备份，不修改软件目录和生产记录。\n\n确认删除？", "确认删除备份"))
+            {
+                return;
+            }
+            try
+            {
+                BeginTask("正在删除所选备份……", false);
+                BackupResult result = await Task.Run(() => _snapshots.Delete(library, selected.ProfileId, selected.SnapshotId, false, selected.Revision, profiles));
+                SnapshotHistoryResult history = await Task.Run(() => _snapshots.LoadHistory(library, selected.ProfileId));
+                ApplyManagedHistory(history, selected.SnapshotId, !result.Success);
+                HistoryManagementMessage = $"删除备份（{selected.SnapshotId:N}）：{result.Message}" + (history.Success ? string.Empty : "；历史刷新失败：" + history.Message);
+                Message = HistoryManagementMessage;
+                if (result.Success)
+                {
+                    _logger.WriteLogModify($"删除备份：{selected.SnapshotId:N}；备份库：{library}；{result.Message}");
+                }
+                else
+                {
+                    _logger.WriteLogWarn($"删除备份未完成：{selected.SnapshotId:N}；备份库：{library}；{result.Message}");
+                }
+            }
+            catch (Exception exception)
+            {
+                History.Clear();
+                SelectedHistory = null;
+                _logger.WriteLogError($"删除备份异常：{selected.SnapshotId:N}；备份库：{library}", exception);
+                HistoryManagementMessage = "删除结果未能确认，请重新加载历史并检查日志：" + exception.Message;
+                Message = HistoryManagementMessage;
+            }
+            finally
+            {
+                RefreshPendingRestore();
+                EndTask();
+            }
+        }
+
+        /// <summary>生成操作确认信息，便于现场核对软件、时间和备份身份。</summary>
+        /// <param name="history">准备操作的有效历史。</param>
+        /// <returns>包含来源和保护状态的确认文本。</returns>
+        private string DescribeHistoryForManagement(SnapshotHistoryEntry history)
+        {
+            string notes = string.IsNullOrWhiteSpace(history.Notes) ? "无备注" : history.Notes;
+            string protection = history.IsProtected == true ? "已保护" : "未保护";
+            return $"软件：{_profile!.Name}\n来源：{history.Manifest!.SourceRoot}\n备份时间（中国时间 UTC+8）：{ChinaTimeConverter.ToChinaTime(history.CreatedUtc):yyyy-MM-dd HH:mm:ss}\n备份 ID：{history.SnapshotId:N}\n备份库：{LibraryDirectory}\n备注：{notes}\n保护状态：{protection}";
+        }
+
+        /// <summary>应用管理操作后的历史；读取失败清空旧列表，避免基于过期保护状态操作。</summary>
+        /// <param name="result">重新枚举的历史。</param>
+        /// <param name="snapshotId">原先选中的备份 ID。</param>
+        /// <param name="keepSelection">需要尽可能保留原选择时为 true；删除成功后不自动选中其他备份。</param>
+        private void ApplyManagedHistory(SnapshotHistoryResult result, Guid snapshotId, bool keepSelection)
+        {
+            History.Clear();
+            SelectedHistory = null;
+            if (!result.Success)
+            {
+                return;
+            }
+            foreach (SnapshotHistoryEntry entry in result.Entries)
+            {
+                History.Add(entry);
+                if (keepSelection && entry.SnapshotId == snapshotId)
+                {
+                    SelectedHistory = entry;
+                }
             }
         }
 
@@ -859,7 +1040,7 @@ namespace BackupSoftwareManagment.ViewModels
             Message = PendingRestoreMessage;
         }
 
-        /// <summary>为新选历史重建默认未勾选的文件与目录列表，不读取或更改受管目录。</summary>
+        /// <summary>为新选历史重建默认未勾选的文件与目录列表，并一次更新界面视图。</summary>
         /// <param name="manifest">有效历史的清单；null 表示清空选择。</param>
         private void LoadRestoreSelectionItems(SnapshotManifest? manifest)
         {
@@ -868,10 +1049,9 @@ namespace BackupSoftwareManagment.ViewModels
                 item.SelectionChanged -= OnRestoreSelectionChanged;
                 item.CoveredSelectionRemovalRequested -= OnCoveredSelectionRemovalRequested;
             }
-            RestoreSelectionItems.Clear();
+            List<RestoreSelectionItemViewModel> items = new List<RestoreSelectionItemViewModel>(manifest?.Files.Count ?? 0);
             if (manifest != null)
             {
-                List<RestoreSelectionItemViewModel> items = new List<RestoreSelectionItemViewModel>();
                 foreach (string directory in GetRestoreSelectionDirectories(manifest))
                 {
                     items.Add(new RestoreSelectionItemViewModel(directory, true, null, null, string.Empty));
@@ -885,9 +1065,9 @@ namespace BackupSoftwareManagment.ViewModels
                 {
                     item.SelectionChanged += OnRestoreSelectionChanged;
                     item.CoveredSelectionRemovalRequested += OnCoveredSelectionRemovalRequested;
-                    RestoreSelectionItems.Add(item);
                 }
             }
+            _restoreSelectionItems.ReplaceAll(items);
             RaisePropertyChanged(nameof(RestoreSelectionSummary));
         }
 
@@ -1190,7 +1370,7 @@ namespace BackupSoftwareManagment.ViewModels
             }
         }
 
-        /// <summary>只在完整枚举成功后替换历史，读取失败保留已显示列表。</summary>
+        /// <summary>完整枚举成功后一次替换历史列表；读取失败时保留已显示列表。</summary>
         /// <param name="result">历史枚举结果。</param>
         private void ApplyHistory(SnapshotHistoryResult result)
         {
@@ -1199,11 +1379,7 @@ namespace BackupSoftwareManagment.ViewModels
                 Message = result.Message;
                 return;
             }
-            History.Clear();
-            foreach (SnapshotHistoryEntry entry in result.Entries)
-            {
-                History.Add(entry);
-            }
+            _history.ReplaceAll(result.Entries);
             SelectedHistory = History.Count > 0 ? History[0] : null;
         }
 
@@ -1211,6 +1387,7 @@ namespace BackupSoftwareManagment.ViewModels
         private void ClearPreviewAndHistory()
         {
             _preview = null;
+            HistoryManagementMessage = string.Empty;
             ClearRestorePlan();
             PreviewEntries.Clear();
             History.Clear();
@@ -1226,6 +1403,9 @@ namespace BackupSoftwareManagment.ViewModels
             _CreateBackupCommand?.RaiseCanExecuteChanged();
             _LoadHistoryCommand?.RaiseCanExecuteChanged();
             _VerifyCommand?.RaiseCanExecuteChanged();
+            _ProtectHistoryCommand?.RaiseCanExecuteChanged();
+            _UnprotectHistoryCommand?.RaiseCanExecuteChanged();
+            _DeleteHistoryCommand?.RaiseCanExecuteChanged();
             _CancelCommand?.RaiseCanExecuteChanged();
             _PreviewRestoreCommand?.RaiseCanExecuteChanged();
             _RestoreCommand?.RaiseCanExecuteChanged();

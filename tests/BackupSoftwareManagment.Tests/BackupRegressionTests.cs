@@ -60,6 +60,8 @@ namespace BackupSoftwareManagment.Tests
             VerifySourceFileLocks();
             VerifyLibraryBoundaries();
             VerifySnapshotRoundTrip();
+            VerifyHistoryManagement();
+            VerifyHistoryCleanupFailure();
             VerifyStalePreview();
             VerifyCanonicalPreview();
             VerifySnapshotCorruption();
@@ -73,6 +75,108 @@ namespace BackupSoftwareManagment.Tests
             VerifyExcludedAncestorIsNotTraversed();
             VerifyShortInclusionFreeze();
             return _passed;
+        }
+
+        /// <summary>验证重要保护持久化、历史字节版本、损坏阻断、库锁与手动删除只作用所选历史。</summary>
+        private void VerifyHistoryManagement()
+        {
+            SnapshotFixture fixture = CreateSnapshot("history-management");
+            Guid id = fixture.Entry.SnapshotId;
+            Guid profileId = fixture.Profile.Id;
+            string revision = fixture.Entry.Revision;
+            Check(fixture.Entry.IsProtected == false, "新快照默认未受保护");
+            byte[] manifest = File.ReadAllBytes(fixture.ManifestPath);
+            BackupResult protect = _snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile });
+            Check(protect.Success && _snapshots.LoadHistory(fixture.Library, profileId).Entries[0].IsProtected == true, "重要保护保存并可重新加载");
+            revision = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0].Revision;
+            Check(manifest.SequenceEqual(File.ReadAllBytes(fixture.ManifestPath)) && File.Exists(Path.Combine(fixture.SnapshotDirectory, "metadata.previous.json")), "设置保护不改清单且保留上一元信息");
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, true, revision, new[] { fixture.Profile }).Success && Directory.Exists(fixture.SnapshotDirectory), "重要备份禁止删除");
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && !_snapshots.SetProtection(fixture.Library, profileId, id, false, false, revision, new[] { fixture.Profile }).Success, "保护状态变化后旧操作被拒绝");
+            BackupResult unprotect = _snapshots.SetProtection(fixture.Library, profileId, id, true, false, revision, new[] { fixture.Profile });
+            Check(unprotect.Success && _snapshots.LoadHistory(fixture.Library, profileId).Entries[0].IsProtected == false, "解除保护后状态持久保存");
+            revision = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0].Revision;
+            string metadataPath = Path.Combine(fixture.SnapshotDirectory, "metadata.json");
+            byte[] metadata = File.ReadAllBytes(metadataPath);
+            DateTime lastWriteTime = File.GetLastWriteTimeUtc(metadataPath);
+            byte[] reformattedMetadata = metadata.ToArray();
+            reformattedMetadata[1] = (byte)' ';
+            File.WriteAllBytes(metadataPath, reformattedMetadata);
+            File.SetLastWriteTimeUtc(metadataPath, lastWriteTime);
+            SnapshotHistoryEntry reformattedEntry = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0];
+            Check(reformattedEntry.Manifest != null && reformattedEntry.Revision != revision && !_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success && !_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success, "相同大小和写入时间的元信息格式变化仍使旧保护和删除确认失效");
+            JsonObject changedMetadata = JsonNode.Parse(metadata)!.AsObject();
+            changedMetadata["Notes"] = "外部修改备注";
+            File.WriteAllText(metadataPath, changedMetadata.ToJsonString(), new UTF8Encoding(false));
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && !_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success && JsonNode.Parse(File.ReadAllText(metadataPath, Encoding.UTF8))!["Notes"]!.GetValue<string>() == "外部修改备注", "加载后元信息变化时旧确认失效且保留外部修改");
+            File.WriteAllBytes(metadataPath, metadata);
+            JsonObject changedManifest = ParseManifest(manifest);
+            changedManifest["ToolVersion"] = "externally-replaced";
+            File.WriteAllText(fixture.ManifestPath, changedManifest.ToJsonString(), new UTF8Encoding(false));
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && !_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success, "相同 ID 快照清单变化时旧确认失效");
+            File.WriteAllBytes(fixture.ManifestPath, manifest);
+            File.WriteAllText(metadataPath, "{broken", new UTF8Encoding(false));
+            SnapshotHistoryEntry damaged = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0];
+            Check(damaged.Manifest == null && damaged.IsProtected == null && !_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && !_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success, "元信息损坏时保护状态未知且拒绝修改和删除");
+            File.WriteAllBytes(metadataPath, metadata);
+            SoftwareProfile overlap = new SoftwareProfile { Name = "重叠档案", RootDirectory = fixture.Library, Scope = new BackupScope { IncludedDirectories = new List<string> { "." } } };
+            Check(!_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile, overlap }).Success && !_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile, overlap }).Success, "新增档案与库重叠时禁止修改和删除备份");
+            using (FileStream held = new FileStream(Path.Combine(fixture.Library, "library.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Check(!_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success && !_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success, "库被占用时保护和删除均拒绝");
+            }
+            string pending = Path.Combine(_dataDirectory, "restore-pending.json");
+            File.WriteAllText(pending, "pending", new UTF8Encoding(false));
+            Check(!_snapshots.SetProtection(fixture.Library, profileId, id, false, true, revision, new[] { fixture.Profile }).Success && !_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success, "存在未完成恢复时保护和删除均拒绝");
+            File.Delete(pending);
+            string extra = Path.Combine(fixture.SnapshotDirectory, "unexpected.txt");
+            File.WriteAllText(extra, "preserve", new UTF8Encoding(false));
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && File.Exists(extra), "快照含未知文件时保留全部历史");
+            File.Delete(extra);
+            string linkTarget = Path.Combine(_directory, "history-management-link-target");
+            Directory.CreateDirectory(linkTarget);
+            string outside = Path.Combine(linkTarget, "outside.cfg");
+            File.WriteAllText(outside, "outside", new UTF8Encoding(false));
+            string junction = Path.Combine(fixture.SnapshotDirectory, "payload", "link");
+            CreateTestJunction(junction, linkTarget);
+            Check(!_snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile }).Success && File.ReadAllText(outside, Encoding.UTF8) == "outside", "快照包含目录链接时禁止删除且保留链接目标");
+            Directory.Delete(junction);
+            BackupResult deleted = _snapshots.Delete(fixture.Library, profileId, id, false, revision, new[] { fixture.Profile });
+            Check(deleted.Success && !Directory.Exists(fixture.SnapshotDirectory) && _snapshots.LoadHistory(fixture.Library, profileId).Entries.Count == 0 && SourceBytesMatch(fixture), "手动删除所选历史后源文件保持不变");
+        }
+
+        /// <summary>测试只读文件造成隔离清理失败及文件占用阻止移动，核对历史与源文件。</summary>
+        private void VerifyHistoryCleanupFailure()
+        {
+            SnapshotFixture fixture = CreateSnapshot("history-cleanup-locked-file");
+            Guid profileId = fixture.Profile.Id;
+            Guid snapshotId = fixture.Entry.SnapshotId;
+            BackupResult protect = _snapshots.SetProtection(fixture.Library, profileId, snapshotId, false, true, fixture.Entry.Revision, new[] { fixture.Profile });
+            Check(protect.Success, "清理失败夹具先创建元信息前一版本");
+            SnapshotHistoryEntry protectedEntry = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0];
+            BackupResult unprotect = _snapshots.SetProtection(fixture.Library, profileId, snapshotId, true, false, protectedEntry.Revision, new[] { fixture.Profile });
+            Check(unprotect.Success, "清理失败夹具先解除保护");
+            SnapshotHistoryEntry entry = _snapshots.LoadHistory(fixture.Library, profileId).Entries[0];
+            string previous = Path.Combine(fixture.SnapshotDirectory, "metadata.previous.json");
+            File.SetAttributes(previous, File.GetAttributes(previous) | FileAttributes.ReadOnly);
+            BackupResult result = _snapshots.Delete(fixture.Library, profileId, snapshotId, false, entry.Revision, new[] { fixture.Profile });
+            Check(!result.Success && result.SnapshotDirectory != null && Directory.Exists(result.SnapshotDirectory) && result.Message.Contains("清理未完成", StringComparison.Ordinal) && result.Message.Contains(result.SnapshotDirectory, StringComparison.Ordinal), "隔离内容只读导致清理失败时明确报告残留位置");
+            Check(!Directory.Exists(fixture.SnapshotDirectory) && _snapshots.LoadHistory(fixture.Library, profileId).Entries.Count == 0 && SourceBytesMatch(fixture), "清理失败后历史已移出且源文件不变");
+
+            SnapshotFixture locked = CreateSnapshot("history-move-locked-file");
+            string lockedFile = Path.Combine(locked.SnapshotDirectory, "metadata.json");
+            bool moveFailed = false;
+            using (FileStream held = new FileStream(lockedFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                try
+                {
+                    _snapshots.Delete(locked.Library, locked.Profile.Id, locked.Entry.SnapshotId, false, locked.Entry.Revision, new[] { locked.Profile });
+                }
+                catch (IOException)
+                {
+                    moveFailed = true;
+                }
+                Check(moveFailed && Directory.Exists(locked.SnapshotDirectory) && _snapshots.LoadHistory(locked.Library, locked.Profile.Id).Entries.Count == 1 && SourceBytesMatch(locked), "文件不允许删除共享时移动抛出技术异常并保留完整历史及源文件");
+            }
         }
 
         /// <summary>覆盖预览后和复制期间新增、删除排除日志，实际纳入内容不变时应当成功提交。</summary>

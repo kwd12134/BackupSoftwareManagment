@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -40,14 +41,17 @@ namespace BackupSoftwareManagment.Core.Backups
         /// <param name="snapshotDirectory">已经校验的正式快照目录。</param>
         /// <param name="profileId">目录所属的档案 ID。</param>
         /// <param name="snapshotId">目录表示的快照 ID。</param>
+        /// <param name="includeRevision">为历史展示和维护操作计算这次读取的清单及元信息字节版本。</param>
         /// <param name="manifest">成功时返回完整冻结清单，失败时为 null。</param>
         /// <param name="metadata">成功时返回备注等独立元信息，失败时为 null。</param>
+        /// <param name="revision">包含版本且读取成功时为清单和元信息的 SHA-256 连接值。</param>
         /// <param name="message">失败原因。</param>
         /// <returns>格式及身份有效时返回 true；技术读取异常交调用层处理。</returns>
-        internal bool TryRead(string snapshotDirectory, Guid profileId, Guid snapshotId, out SnapshotManifest? manifest, out SnapshotMetadata? metadata, out string message)
+        internal bool TryRead(string snapshotDirectory, Guid profileId, Guid snapshotId, bool includeRevision, out SnapshotManifest? manifest, out SnapshotMetadata? metadata, out string revision, out string message)
         {
             manifest = null;
             metadata = null;
+            revision = string.Empty;
             ValidationResult pathResult = _paths.Resolve(snapshotDirectory, "manifest.json", false, out string manifestPath);
             if (!pathResult.IsValid)
             {
@@ -62,10 +66,14 @@ namespace BackupSoftwareManagment.Core.Backups
                 return false;
             }
 
+            byte[] manifestBytes;
+            byte[] metadataBytes;
             try
             {
-                manifest = JsonSerializer.Deserialize<SnapshotManifest>(File.ReadAllBytes(manifestPath), JsonOptions);
-                metadata = JsonSerializer.Deserialize<SnapshotMetadata>(File.ReadAllBytes(metadataPath), JsonOptions);
+                manifestBytes = File.ReadAllBytes(manifestPath);
+                manifest = JsonSerializer.Deserialize<SnapshotManifest>(manifestBytes, JsonOptions);
+                metadataBytes = File.ReadAllBytes(metadataPath);
+                metadata = JsonSerializer.Deserialize<SnapshotMetadata>(metadataBytes, JsonOptions);
             }
             catch (JsonException exception)
             {
@@ -80,6 +88,11 @@ namespace BackupSoftwareManagment.Core.Backups
                 manifest = null;
                 metadata = null;
                 return false;
+            }
+
+            if (includeRevision)
+            {
+                revision = Convert.ToHexString(SHA256.HashData(manifestBytes)) + Convert.ToHexString(SHA256.HashData(metadataBytes));
             }
 
             return true;
