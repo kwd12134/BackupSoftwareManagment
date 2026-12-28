@@ -2,13 +2,13 @@
 
 本地配置备份管理软件，使用 C# WPF，面向 Windows 11。
 
-- 项目目录：`F:\BackupSoftwareManagment`
+- 本机项目目录为 `E:\KWD\Tools\BackupSoftwareManagment`，以下命令均在项目根目录执行。
 - 项目名称：`BackupSoftwareManagment`
 - 程序入口：`TeamAAS-BackupManagement.exe`
 - 当前阶段：第四阶段，增加历史文件查看、恢复预览、恢复前快照、失败还原、撤销和中断处理。
 - 框架：WPF `net10.0-windows`，Core `net10.0`。
-- 正式发布目标：`F:\BackupSoftwareManagment\publish\win-x64`，Windows x64 自包含目录发布。
-- 仓库：[KWD/BackupSoftwareManagment](http://49.235.130.76/KWD/BackupSoftwareManagment)，本地 `origin` 使用已确认可访问的不带端口地址。
+- Windows x64 自包含发布目录为 `.\publish\win-x64`。
+- GitHub 仓库为 [kwd12134/BackupSoftwareManagment](https://github.com/kwd12134/BackupSoftwareManagment)。
 
 当前可管理多个软件档案，选择包含文件/目录、排除文件/目录和通配规则，并预览真实范围、创建带文件哈希的目录快照、查看历史文件、检查完整性。历史支持手动删除和重要保护，不自动清理；程序 exe 继续使用原有方式备份。恢复时可勾选历史中的文件或文件夹，仅覆盖或补回备份时已有的内容，备份后新增的文件和目录默认保留；先保存并校验恢复前快照，失败时尝试还原，未完成事务会阻止新的文件修改。已完成的最近一次恢复可在核对无外部修改后撤销。
 
@@ -21,16 +21,16 @@
 在 Windows 的 .NET 10 SDK 环境构建：
 
 ```powershell
-dotnet build "F:\BackupSoftwareManagment\BackupSoftwareManagment.sln" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\artifacts"
+dotnet build ".\BackupSoftwareManagment.sln" --configuration Release -p:RestoreLockedMode=true --artifacts-path "E:\Codex-临时工作\BackupSoftwareManagment\artifacts"
 ```
 
 WPF 项目固定声明 `win-x64` 还原目标，常规构建和 WinX64 发布共用稳定的依赖锁文件。调整依赖或目标平台时，先正常还原并审核锁文件，再执行上述锁定验证。
 
-在 Windows 交互式桌面运行仓库内的回归测试；测试使用指定的独立目录，不操作现场软件和数据：
+在 Windows 交互式桌面运行仓库内的回归测试。Core 中断恢复测试的子进程只接受 `F:\Codex-临时工作` 下的测试目录。WPF 测试可以单独运行，使用独立目录，不操作现场软件和数据。
 
 ```powershell
-dotnet run --project "F:\BackupSoftwareManagment\tests\BackupSoftwareManagment.Tests\BackupSoftwareManagment.Tests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\core-test-build" -- --test-root "F:\Codex-临时工作\BackupSoftwareManagment\core-test-data"
-dotnet run --project "F:\BackupSoftwareManagment\tests\BackupSoftwareManagment.WpfTests\BackupSoftwareManagment.WpfTests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\wpf-test-build" -- --test-root "F:\Codex-临时工作\BackupSoftwareManagment\wpf-test-data"
+dotnet run --project ".\tests\BackupSoftwareManagment.Tests\BackupSoftwareManagment.Tests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "F:\Codex-临时工作\BackupSoftwareManagment\core-test-build" -- --test-root "F:\Codex-临时工作\BackupSoftwareManagment\core-test-data"
+dotnet run --project ".\tests\BackupSoftwareManagment.WpfTests\BackupSoftwareManagment.WpfTests.csproj" --configuration Release -p:RestoreLockedMode=true --artifacts-path "E:\Codex-临时工作\BackupSoftwareManagment\wpf-test-build" -- --test-root "E:\Codex-临时工作\BackupSoftwareManagment\wpf-test-data"
 ```
 
 WPF 测试通过隔离宿主和测试对话框验证界面及命令，不代替现场鼠标操作和设备验收。执行时请使用专用测试目录，不要指向生产软件或备份库。
@@ -38,7 +38,7 @@ WPF 测试通过隔离宿主和测试对话框验证界面及命令，不代替�
 使用发布目录启动；测试时可将工具自身数据重定向到专用临时目录：
 
 ```powershell
-& "F:\BackupSoftwareManagment\publish\win-x64\TeamAAS-BackupManagement.exe" --data-directory "F:\Codex-临时工作\BackupSoftwareManagment\runtime-data"
+& ".\publish\win-x64\TeamAAS-BackupManagement.exe" --data-directory "E:\Codex-临时工作\BackupSoftwareManagment\runtime-data"
 ```
 
 2026-11-13 第二阶段已完成 Debug / Release 构建、Windows x64 自包含发布、54 项 Core 回归、43 项 MVVM 回归及 7 项实例锁和真实模态窗口验证。发布包已使用隔离数据启动并显示档案。原生选择器完整鼠标验收和短路径别名仍有验证限制，详见第二阶段说明第 6 节。部署需复制完整发布目录，不能只复制 exe。
